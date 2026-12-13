@@ -341,6 +341,11 @@ begin
   new.reply       := null;
   new.replied_at  := null;
   new.updated_at  := now();
+  -- 회신 중단 중에는 구 앱에서도 이메일을 받지 않는다. 기존 문의는 변경하지 않는다.
+  new.email := nullif(btrim(new.email), '');
+  if new.email is not null then
+    raise exception 'feedback_email_paused' using errcode = 'P0001';
+  end if;
   if new.attachments is null then
     new.attachments := '[]'::jsonb;
   end if;
@@ -368,8 +373,7 @@ begin
       end if;
     end loop;
   end if;
-  new.email := nullif(btrim(new.email), '');
-  if new.email is not null or jsonb_array_length(new.attachments) > 0 then
+  if jsonb_array_length(new.attachments) > 0 then
     if new.consent_version is distinct from 'privacy-v2' then
       raise exception 'feedback_consent_required' using errcode = 'P0001';
     end if;

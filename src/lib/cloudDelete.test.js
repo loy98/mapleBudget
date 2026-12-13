@@ -58,7 +58,7 @@ beforeEach(() => {
 it("문의 제출 시 브라우저 정보를 별도로 보내지 않는다", async () => {
   insert.mockResolvedValueOnce({ error: null });
   await submitFeedback({ message: "문의", category: "bug" });
-  expect(insert).toHaveBeenCalledWith({ user_id: null, message: "문의", category: "bug", email: null, attachments: [] });
+  expect(insert).toHaveBeenCalledWith({ user_id: null, message: "문의", category: "bug", attachments: [] });
 });
 
 it("제출 시점의 계정이 달라 DB가 거부하면 다른 계정으로 재제출하지 않는다", async () => {
@@ -69,45 +69,48 @@ it("제출 시점의 계정이 달라 DB가 거부하면 다른 계정으로 재
   expect(result.error.message).toBe("account-changed");
 });
 
-it.each([
-  { email: "test@example.invalid" },
-  { email: "test@example.invalid", emailConsent: true },
-  { email: "test@example.invalid", transferConsent: true },
-  { attachments: ["u-1/a.png"], attachmentConsent: "true" },
-  { email: "test@example.invalid", emailConsent: true, transferConsent: true, attachments: ["u-1/a.png"] },
-])("선택 항목에 필요한 동의가 빠지면 문의를 전송하지 않는다", async (fields) => {
-  const result = await submitFeedback({ message: "문의", ...fields });
+it.each([false, true])("회신 주소가 있으면 이전 버전의 동의 여부(%s)와 관계없이 접수를 중단한다", async (consent) => {
+  const result = await submitFeedback({
+    message: "문의", email: "test@example.invalid", emailConsent: consent, transferConsent: consent,
+  });
+  expect(result.error.message).toBe("email-paused");
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it.each([false, undefined, "true"])("첨부에 명시적으로 동의하지 않으면 문의를 전송하지 않는다 (%j)", async (attachmentConsent) => {
+  const result = await submitFeedback({
+    message: "문의", expectedUserId: "u-1", attachments: ["u-1/a.png"], attachmentConsent,
+  });
   expect(result.error.message).toBe("consent-required");
   expect(insert).not.toHaveBeenCalled();
 });
 
-it.each([
-  { email: "test@example.invalid", emailConsent: true, transferConsent: true },
-  { attachments: ["u-1/a.png"], attachmentConsent: true },
-  { email: "test@example.invalid", emailConsent: true, transferConsent: true,
-    attachments: ["u-1/a.png"], attachmentConsent: true },
-])("선택 항목에 모두 동의한 경우에만 버전을 보내고 접수 시각은 서버에 맡긴다", async (fields) => {
+it("이미지 첨부에 동의하면 동의 버전을 보내고 접수 시각은 서버에 맡긴다", async () => {
   insert.mockResolvedValueOnce({ error: null });
-  await submitFeedback({ message: "문의", expectedUserId: "u-1", ...fields });
+  await submitFeedback({
+    message: "문의", expectedUserId: "u-1", attachments: ["u-1/a.png"], attachmentConsent: true,
+  });
   expect(insert).toHaveBeenCalledWith({
-    user_id: "u-1",
-    message: "문의", category: null, email: fields.email ?? null,
-    attachments: fields.attachments ?? [], consent_version: "privacy-v2",
+    user_id: "u-1", message: "문의", category: null, attachments: ["u-1/a.png"], consent_version: "privacy-v2",
   });
 });
 
-it("제출하는 선택 항목이 없으면 동의를 기록하지 않는다", async () => {
+it("제출하는 선택 항목이 없으면 동의나 이메일 필드를 보내지 않는다", async () => {
   insert.mockResolvedValueOnce({ error: null });
-  await submitFeedback({ message: "문의", email: "  ", emailConsent: true, transferConsent: true });
+  await submitFeedback({ message: "문의", email: "  ", emailConsent: true, transferConsent: true, attachmentConsent: true });
   expect(insert.mock.calls[0][0]).not.toHaveProperty("consent_version");
+  expect(insert.mock.calls[0][0]).not.toHaveProperty("email");
 });
 
-it("서버가 동의 버전을 거부하면 성공으로 처리하거나 선택 정보를 빼고 다시 보내지 않는다", async () => {
-  insert.mockResolvedValueOnce({ error: { code: "P0001", message: "feedback_consent_required" } });
+it.each([
+  ["feedback_consent_required", "consent-required"],
+  ["feedback_email_paused", "email-paused"],
+])("서버가 문의를 거부하면 사유를 알리고 자동으로 재전송하지 않는다 (%s)", async (message, reason) => {
+  insert.mockResolvedValueOnce({ error: { code: "P0001", message } });
   const result = await submitFeedback({
-    message: "문의", email: "test@example.invalid", emailConsent: true, transferConsent: true,
+    message: "문의", expectedUserId: "u-1", attachments: ["u-1/a.png"], attachmentConsent: true,
   });
-  expect(result.error.message).toBe("consent-required");
+  expect(result.error.message).toBe(reason);
   expect(insert).toHaveBeenCalledTimes(1);
 });
 

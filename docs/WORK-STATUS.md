@@ -333,7 +333,7 @@ npm test && npm run build            # 482건 통과가 기준선
 | 계정 삭제(탈퇴) 버튼 | `AuthBar.jsx` → `AccountDeleteModal.jsx` → `delete_account()` RPC |
 | 내 문의(상태·답변) | `FeedbackModal.jsx` 탭 구조 + RLS `feedback_select_own` |
 | 이미지 첨부 | 비공개 버킷 `feedback-attachments` (5MB × 5장, 이미지만) |
-| 메일 알림 | `supabase/functions/feedback-notify` (Resend) — 새 문의→운영자, 답변→문의자 |
+| 메일 알림 | `supabase/functions/feedback-notify` (Resend) — 2026년 12월 13일부터 새 문의 접수 사실만 운영자에게 통지 |
 
 ### 반드시 지킬 것
 
@@ -375,8 +375,8 @@ npm test && npm run build            # 482건 통과가 기준선
 
 **사람(사용자):** [docs/setup-feedback-account.md](setup-feedback-account.md) — ① `schema.sql` 실행(필수)
 ② 답변하는 법 ③ Resend 키 ④ Edge Function 배포 + 웹훅.
-**①만 해도 계정 삭제·내 문의·상태/답변은 동작한다.** ④의 도메인 인증 전에는 **운영자 알림만** 가고
-문의자 답변 메일은 나가지 않는다(Resend 샌드박스 제한).
+**①만 해도 계정 삭제·내 문의·상태/답변은 동작한다.** ④는 운영자 접수 알림에만 사용한다.
+도메인 인증 여부와 관계없이 문의자 답변 메일은 중단했다.
 
 **다음 세션(Claude):**
 

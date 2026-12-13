@@ -105,11 +105,8 @@ function AttachPicker({ files, setFiles, disabled }) {
 function SendPanel({ session, onClose, onSent, onBusy }) {
   const [category, setCategory] = useState("suggestion");
   const [message, setMessage] = useState("");
-  const [email, setEmail] = useState("");
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const requireAge = useAccountPolicy();
-  const [emailConsent, setEmailConsent] = useState(false);
-  const [transferConsent, setTransferConsent] = useState(false);
   const [imageConsent, setImageConsent] = useState(false);
   const [files, setFiles] = useState([]);
   const [status, setStatus] = useState("idle"); // idle | sending | sent | error
@@ -122,9 +119,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  const replyEmail = emailConsent ? email.trim() : "";
-  const canSend = cloudEnabled && (!requireAge || ageConfirmed) && message.trim().length > 0 &&
-    (!replyEmail || transferConsent) && status !== "sending";
+  const canSend = cloudEnabled && (!requireAge || ageConfirmed) && message.trim().length > 0 && status !== "sending";
 
   // 보내는 동안에는 모달을 닫을 수 없다(× · Esc · 배경 클릭 모두). 부모가 잠근다.
   useEffect(() => { onBusy?.(status === "sending"); }, [status, onBusy]);
@@ -163,9 +158,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
       }
       const { error } = await submitFeedback({
         expectedUserId: userId,
-        message, category, email: replyEmail, attachments: paths,
-        emailConsent: !!replyEmail && emailConsent,
-        transferConsent: !!replyEmail && transferConsent,
+        message, category, attachments: paths,
         attachmentConsent: paths.length > 0 && imageConsent,
       });
       if (error) {
@@ -178,7 +171,9 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
             : error.message === "bad-attachment"
             ? "첨부 이미지를 처리하지 못했어요. 이미지를 빼고 다시 시도해 주세요."
             : error.message === "consent-required"
-            ? "이메일과 첨부 이미지의 동의 여부를 확인해 주세요."
+            ? "이미지 수집·이용에 동의하거나 첨부를 빼고 다시 보내 주세요."
+            : error.message === "email-paused"
+            ? "이메일 회신은 잠시 중단했어요. 회신 주소 없이 다시 보내 주세요."
             : error.message === "account-changed"
             ? "로그인 상태가 바뀌었어요. 현재 계정을 확인하고 다시 작성해 주세요."
             : "전송에 실패했어요. 잠시 후 다시 시도해 주세요."
@@ -204,7 +199,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
           보내주신 내용은 잘 전달됐어요.
           {userId
             ? <><br />처리 상태와 답변은 <b>내 문의</b> 탭에서 확인하실 수 있어요.</>
-            : <><br />답변을 앱에서 보시려면 다음부터는 <b>로그인 후</b> 문의해 주세요.</>}
+            : <><br />로그인하지 않고 보낸 문의는 나중에 로그인해도 답변을 확인할 수 없어요.</>}
         </p>
         <div className="modal-actions">
           <button className="btn" onClick={onClose}>닫기</button>
@@ -215,6 +210,11 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
 
   return (
     <>
+      <div className="account-notice">
+        이메일 회신은 잠시 중단했어요. {userId
+          ? <>처리 상태와 답변은 <b>내 문의</b> 탭에서 확인해 주세요.</>
+          : <>비로그인 문의는 답변을 확인할 수 없어요. 답변이나 사진 첨부가 필요하면 <b>먼저 로그인</b>한 뒤 문의해 주세요.</>}
+      </div>
       <div className="fb-field">
         <label>종류</label>
         <CSelect value={category} onChange={setCategory} options={CATEGORIES} />
@@ -236,37 +236,19 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
 
       <div className="account-notice">
         <b>문의 접수와 답변에 필요한 정보</b>
-        <p>문의 종류와 내용을 사용해요.{userId && " 로그인한 계정 ID도 함께 저장해요."} 본문과 사진에서 비밀번호나 타인의 개인정보를 빼 주세요.</p>
-        <p>선택 정보를 포함해 접수일부터 <b>최대 1년</b> 보관해요.{userId && (requireAge
-          ? " 탈퇴하면 이 계정에 연결된 문의와 답변, 회신 이메일과 첨부 이미지도 삭제해요."
-          : " 탈퇴 시 작성자 정보와 회신 이메일, 첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관해요.")}</p>
+        <p>문의 종류와 내용을 사용해요.{userId && " 로그인한 계정 ID도 함께 저장해요."} 본문과 사진에는 연락처, 비밀번호 등 개인정보를 넣지 마세요.</p>
+        <p>{userId ? "첨부 이미지를 포함해 " : ""}접수일부터 <b>최대 1년</b> 보관해요.{userId && (requireAge
+          ? " 탈퇴하면 이 계정에 연결된 문의와 답변, 첨부 이미지도 삭제해요."
+          : " 탈퇴 시 작성자 정보와 첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관해요.")}</p>
         <a href="/privacy" target="_blank" rel="noopener noreferrer">개인정보처리방침</a> ·{" "}
+        <a href="/privacy#transfer" target="_blank" rel="noopener noreferrer">외부 처리·국외 이전</a> ·{" "}
         <a href="/terms" target="_blank" rel="noopener noreferrer">이용약관</a>
         {requireAge && <label className="account-check">
           <input type="checkbox" name="feedbackAge" required disabled={status === "sending"}
             checked={ageConfirmed} onChange={e => setAgeConfirmed(e.target.checked)} />
           [필수] 만 14세 이상입니다.
         </label>}
-        <label className="account-check">
-          <input type="checkbox" name="emailConsent" checked={emailConsent} disabled={status === "sending"}
-            onChange={e => { setEmailConsent(e.target.checked); setEmail(""); setTransferConsent(false); }} />
-          [선택] 답변을 위한 이메일 수집·이용에 동의합니다.
-        </label>
-        {emailConsent ? <>
-          <input className="fb-input" type="email" aria-label="회신 이메일" autoComplete="off"
-            placeholder="답변을 받을 이메일 주소" maxLength={200} disabled={status === "sending"}
-            value={email} onChange={e => { setEmail(e.target.value); setTransferConsent(false); }} />
-          {replyEmail && <>
-            <p>답변 메일을 보낼 때 {userId ? "회신 이메일 주소를" : "회신 이메일 주소와 답변 내용을"} 미국의 Plus Five Five, Inc. (Resend, privacy@resend.com)에 HTTPS로 전송해요. 메일 발송 및 전송 기록은 일반 요금제 기준 최대 30일 보관해요.</p>
-            <label className="account-check">
-              <input type="checkbox" name="transferConsent" required disabled={status === "sending"}
-                checked={transferConsent} onChange={e => setTransferConsent(e.target.checked)} />
-              [이메일 회신 시 필수] 개인정보 국외 이전에 동의합니다.
-            </label>
-          </>}
-          <p>동의하지 않으면 이메일을 비우거나 이메일 수집 동의를 해제해 주세요. 이메일 회신 없이 문의할 수 있어요.</p>
-        </> : <p>동의하지 않아도 문의할 수 있어요. 이메일 답변은 받을 수 없어요.</p>}
-        {userId ? <>
+        {userId && <>
           <label className="account-check">
             <input type="checkbox" name="imageConsent" checked={imageConsent} disabled={status === "sending"}
               onChange={e => { setImageConsent(e.target.checked); setFiles([]); }} />
@@ -274,7 +256,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
           </label>
           {imageConsent ? <AttachPicker files={files} setFiles={setFiles} disabled={status === "sending"} />
             : <p>동의하지 않으면 사진 없이 문의할 수 있어요.</p>}
-        </> : <p>사진 첨부와 앱에서 답변 확인은 로그인 후에 가능해요.</p>}
+        </>}
       </div>
 
       {status === "error" && <div className="fb-err">{errMsg}</div>}

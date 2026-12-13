@@ -1,17 +1,16 @@
 # 배포 전 대시보드 작업 — 계정 삭제 · 문의 내역 · 첨부 · 메일 알림
 
-> 코드는 `feature/account-and-feedback` 브랜치에 있다. **아래 ①~④를 먼저 해야** 새 기능이 실제로 동작한다.
-> 시크릿(Resend 키 등)이 필요해서 저장소에 넣을 수 없다 — 전부 대시보드/CLI 작업이다.
->
-> ①만 해도 **계정 삭제 · 문의 내역 · 상태/답변**은 동작한다(②~④는 첨부와 메일).
-> 순서대로 하되, ②~④는 나중에 해도 앱이 깨지지 않는다(첨부 업로드만 실패한다).
+> 2026년 12월 13일 기준으로 회신 이메일 수집과 이용자 대상 답변 메일 발송을 중단했다.
+> ③~④는 운영자에게 새 문의가 있다는 고정 문구를 보내는 경우에만 필요하다.
+> 로그인 인증 메일과 직접 받은 개인정보 요청은 [메일 보관 절차](privacy-cleanup.md#mailbox)를 따른다.
 
 ---
 
 ## ① SQL 적용 (필수)
 
-Supabase 대시보드 → **SQL Editor** → `supabase/schema.sql` **전체를 붙여넣고 Run**.
-멱등(idempotent)하게 짜여 있어 이미 있는 테이블·정책은 건너뛴다. 새로 생기는 것:
+신규 환경은 `supabase/schema.sql`을 적용한다. 이미 첨부 동의와 만료 정리가 적용된 환경에서 이번 중단만 배포할 때는
+두 번째 `BEGIN FEEDBACK CONSENT` 구간의 `public.feedback_validate()`만 교체하고, ④의 함수를 갱신한다.
+이전 문의·동의 내역을 변경하거나 기존 이메일 열을 삭제하지 않는다.
 
 | 대상 | 내용 |
 |---|---|
@@ -28,8 +27,8 @@ Supabase 대시보드 → **SQL Editor** → `supabase/schema.sql` **전체를 �
 
 대시보드 → **Table Editor → `feedback`** → 그 행의 **`reply`** 칸에 답변을 적고 저장하면 끝이다.
 
-- 상태가 자동으로 **답변 완료**가 되고, 유저의 앱 '피드백 → 내 문의'에 바로 뜬다.
-- 회신 이메일을 남긴 유저에게는 메일도 나간다(④까지 마쳤을 때).
+- 상태는 자동으로 **답변 완료**가 된다. 로그인 후 접수한 이용자는 ‘피드백 → 내 문의’에서 확인할 수 있다.
+- 비로그인 문의에는 개별 회신할 수 없다. 기존에 받은 주소로도 발송하지 않는다.
 - 답변 전에 "보고 있다"고 알리려면 `status` 를 `in_progress` 로 바꾼다.
 - 답변하면서 바로 종료하려면 `reply` 를 채우고 `status` 를 `closed` 로 함께 지정한다(운영자 지정이 우선).
 
@@ -42,8 +41,7 @@ Supabase 대시보드 → **SQL Editor** → `supabase/schema.sql` **전체를 �
 1. [resend.com](https://resend.com) 가입 → **API Keys** → 키 생성(`re_...`).
 2. **도메인 인증**(권장): Domains → `maplemvpcalculator.com` 추가 → 안내된 DNS 레코드를 Cloudflare 에 추가.
    - 인증 전에는 샌드박스 발신 주소(`onboarding@resend.dev`)만 쓸 수 있고, **Resend 계정 소유자 본인에게만** 메일이 간다.
-     즉 **운영자 알림은 오지만, 문의자에게 보내는 답변 메일은 나가지 않는다.**
-   - 인증 후 `RESEND_FROM` 을 `MVP 계산기 <noreply@maplemvpcalculator.com>` 같은 주소로 바꾸면 답변 메일도 나간다.
+   - 발신 도메인을 인증해도 수신자는 운영자로 고정된다.
 
 ## ④ Edge Function 배포 + 웹훅 연결
 
@@ -54,8 +52,7 @@ npx supabase secrets set \
   RESEND_API_KEY=re_xxx \
   FEEDBACK_NOTIFY_TO=yesfine13@gmail.com \
   RESEND_FROM="MVP 계산기 <onboarding@resend.dev>" \
-  WEBHOOK_SECRET=아무거나_긴_난수 \
-  SITE_URL=https://maplemvpcalculator.com
+  WEBHOOK_SECRET=아무거나_긴_난수
 npx supabase functions deploy feedback-notify --no-verify-jwt
 ```
 
@@ -67,15 +64,16 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 |---|---|
 | Name | `feedback-notify` |
 | Table | `public.feedback` |
-| Events | **Insert**, **Update** |
+| Events | **Insert** |
 | Type | HTTP Request → POST |
 | URL | `https://upyuxwpoiyiyzidncibx.supabase.co/functions/v1/feedback-notify` |
 | HTTP Headers | `Content-Type: application/json` , **`x-webhook-secret: 위에서 정한 난수`** |
 
 동작:
-- **Insert** 시 운영자(`FEEDBACK_NOTIFY_TO`)에게 접수 사실만 알린다. 본문과 연락처, 첨부는 대시보드에서 확인한다.
-- **Update** 시 답변이 새로 등록되고 회신 이메일이 있으면 회원에게는 ‘내 문의’로 안내하고 게스트에게는 답변을 보낸다. 원래 문의는 포함하지 않는다.
-- 선택 정보를 보낸 새 문의에는 `consent_version`이 기록된다. `privacy-v2`인 문의에만 이메일로 회신한다. 기존 문의에는 동의를 소급하지 않는다. 구 버전 화면에서 선택 정보를 포함한 접수가 실패하면 새로고침한다.
+- **Insert** 시 운영자(`FEEDBACK_NOTIFY_TO`)에게 접수 사실만 알린다. 문의 데이터는 Resend에 전달하지 않는다.
+- 기존 웹훅이 **Update**를 보내더라도 함수가 무시한다. 새로 설정할 때는 Insert만 구독한다.
+- 첨부가 있는 새 문의에만 `consent_version`을 `privacy-v2`로 기록한다. 구 버전이 이메일을 포함해 접수하면 DB가 `feedback_email_paused`로 거절한다. 새로고침 후 주소 없이 다시 접수한다.
+- 회신 기능을 재개하려면 Resend의 저장·발송 국가, 보관 기간과 추적 설정을 확인한다. 현행·예정 방침과 동의 화면을 함께 고치고 새 동의를 받아야 한다. 과거 동의를 다른 조건의 발송에 사용하지 않는다.
 
 메일 발송이 실패해도 함수는 200 을 돌려준다(웹훅 무한 재시도 방지). 실패 사유는
 대시보드 → Edge Functions → `feedback-notify` → **Logs** 에서 본다.
@@ -88,7 +86,7 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 2. **내 문의** 탭: 방금 문의가 **접수됨** 배지로 보이고, 펼치면 첨부 이미지가 보인다.
 3. 메일함: "[MVP 계산기] 새 문의" 도착(④까지 했다면).
 4. Table Editor 에서 그 행의 `reply` 를 채운다 → 앱의 내 문의가 **답변 완료**로 바뀌고 답변이 보인다.
-5. (선택) 테스트 계정으로 **계정 삭제** → 재로그인하면 데이터가 비어 있고, `feedback` 행은 남되 `user_id`/`email` 이 비어 있다.
+5. 격리된 테스트 계정의 탈퇴 결과는 아래 시행일별 삭제 범위에 맞춰 확인한다.
 
 ## 한계 · 알아둘 것
 

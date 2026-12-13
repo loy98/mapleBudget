@@ -29,46 +29,28 @@ function notify(type, row = record, previous = null) {
 const mail = () => JSON.parse(send.mock.calls[0][1].body);
 
 it("운영자에게 접수 사실만 보낸다", async () => {
-  await notify("INSERT");
+  expect(await (await notify("INSERT")).text()).toBe("notified:admin");
+  expect(send).toHaveBeenCalledTimes(1);
   expect(mail()).toEqual({
     from: "test", to: "admin@example.invalid",
     subject: "[MVP 계산기] 새 문의", text: "새 문의가 접수되었습니다.",
   });
 });
 
-it("회원에게 앱 조회를 안내하고 게스트에게는 답변만 보낸다", async () => {
-  await notify("UPDATE");
-  expect(mail().text).toContain("내 문의");
-  expect(mail().text).not.toContain(record.reply);
-  expect(mail().text).not.toContain(record.message);
-  send.mockClear();
-  await notify("UPDATE", { ...record, user_id: null });
-  expect(mail().text).toBe(record.reply);
-});
-
-it("현행 테이블에서는 회신 신청을 유지하면서 문의 원문을 제외한다", async () => {
-  const { consent_version, ...current } = record;
-  await notify("UPDATE", current);
-  expect(mail().text).toContain("내 문의");
-  expect(mail().text).not.toContain(current.message);
-  send.mockClear();
-  await notify("UPDATE", { ...current, user_id: null });
-  expect(mail().text).toBe(current.reply);
-  send.mockClear();
-  await notify("UPDATE", { ...current, email: null });
-  expect(send).not.toHaveBeenCalled();
-});
-
-it.each([null, "privacy-v1"])("동의 버전 열이 있고 동의가 없거나 버전이 다르면 회신하지 않는다", async (version) => {
+it.each([undefined, null, "privacy-v1", "privacy-v2"])("기존 회신 주소와 동의 버전(%s)에 관계없이 답변을 발송하지 않는다", async (version) => {
   for (const user_id of [null, "member-id"]) {
-    await notify("UPDATE", { ...record, user_id, consent_version: version });
+    const row = { ...record, user_id, consent_version: version };
+    const result = await notify("UPDATE", row, { ...row, reply: null });
+    expect(result.status).toBe(200);
+    expect(await result.text()).toBe("ignored");
   }
   expect(send).not.toHaveBeenCalled();
 });
 
-it("회신 주소가 없거나 답변이 그대로면 발송하지 않는다", async () => {
+it("답변 변경이 없거나 문의가 삭제될 때도 발송하지 않는다", async () => {
   await notify("UPDATE", { ...record, email: null });
   await notify("UPDATE", record, record);
+  await notify("DELETE", null, record);
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -76,7 +58,7 @@ it("메일 발송 예외를 로그에 노출하지 않는다", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     send.mockRejectedValueOnce(new Error(record.email));
-    expect(await (await notify("UPDATE")).text()).toBe("mail-failed");
+    expect(await (await notify("INSERT")).text()).toBe("mail-failed");
     expect(log).toHaveBeenCalledWith("[feedback-notify] 메일 발송 실패");
   } finally {
     log.mockRestore();

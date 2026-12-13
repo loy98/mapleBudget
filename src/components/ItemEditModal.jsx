@@ -51,8 +51,9 @@ export default function ItemEditModal({ item, onCancel, onConfirm }) {
             <label>아이콘</label>
             <div className="iconrow">
               <span className="prev"><IconView icon={row.icon} /></span>
-              <input value={row.icon} placeholder="🫐 / https://maplestory.io/..." onChange={(e) => set({ icon: e.target.value })} />
+              <input value={row.icon} aria-label="아이콘" placeholder="🫐" onChange={(e) => set({ icon: e.target.value })} />
             </div>
+            <div className="hint">이모지를 입력하세요. 외부 이미지 불러오기를 잠시 중단해 기존 주소는 그대로 두고 📦로 표시합니다.</div>
           </div>
 
         </div>

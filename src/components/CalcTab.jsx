@@ -264,7 +264,7 @@ export default function CalcTab({ settings, setSettings, charges: savedCharges, 
                       const mine = it.source === "user";
                       // 아이콘은 행마다 **한 번만** 보여준다.
                       // 이모지는 입력칸 안에서 그대로 이모지로 보이므로 옆에 미리보기를 또 그리면 같은 그림이 두 개가 된다.
-                      // 미리보기는 입력칸에 원문(긴 URL)만 보이는 이미지 아이콘일 때만 붙인다.
+                      // 기존 이미지 주소일 때만 입력칸 옆에 대체 이모지를 붙인다.
                       // 아이콘 값은 app_config(DB)/클라우드에서 오므로 문자열이 아닐 수 있다(객체·숫자).
                       // IconView 는 그걸 막지만, 여기서 먼저 .trim() 을 부르면 그 방어 앞에서 렌더가 깨진다.
                       const iconText = typeof it.icon === "string" ? it.icon.trim() : "";
@@ -277,7 +277,7 @@ export default function CalcTab({ settings, setSettings, charges: savedCharges, 
                                 <>
                                   {/* 미리보기 칸은 이모지일 때도 자리를 비워 둔다 — 입력칸 시작점이 행마다 어긋나지 않게. */}
                                   <span className="prev">{urlIcon ? <IconView icon={iconText} /> : null}</span>
-                                  <input value={iconText} placeholder="🫐/URL" onChange={(e) => setMyItem(it.id, { icon: e.target.value })} />
+                                  <input value={iconText} aria-label={`${it.name || "아이템"} 아이콘`} placeholder="🫐" onChange={(e) => setMyItem(it.id, { icon: e.target.value })} />
                                 </>
                               ) : (
                                 <span className="prev">{iconText ? <IconView icon={iconText} /> : <span className="ro">–</span>}</span>
@@ -328,7 +328,7 @@ export default function CalcTab({ settings, setSettings, charges: savedCharges, 
                   </tbody>
                 </table>
                 <div className="hint" style={{ marginTop: 4 }}>
-                  아이콘은 이모지(🫐)나 <b>maplestory.io</b> 의 https 이미지 주소를 넣을 수 있습니다. 다른 주소는 안전 때문에 표시하지 않습니다.
+                  아이콘은 이모지(🫐)로 입력하세요. 외부 이미지 불러오기를 잠시 중단해 기존 주소는 그대로 두고 📦로 표시합니다.
                 </div>
 
                 {hiddenItems.length > 0 && (
