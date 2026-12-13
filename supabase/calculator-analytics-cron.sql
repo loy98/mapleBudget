@@ -4,3 +4,7 @@ select cron.schedule('purge-calculator-visits', '0 15 * * *', $job$
   delete from calculator_stats.visits
   where started_at < (((now() at time zone 'Asia/Seoul')::date - 89)::timestamp at time zone 'Asia/Seoul');
 $job$);
+
+select cron.schedule('purge-withdrawal-markers', '*/5 * * * *', $job$
+  delete from calculator_stats.withdrawn where expires_at <= now();
+$job$);

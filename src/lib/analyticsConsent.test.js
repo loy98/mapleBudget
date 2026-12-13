@@ -81,8 +81,8 @@ describe("이용 통계 동의", () => {
     expect(choice()).toBeNull();
   });
 
-  it("개인정보처리방침에서는 기존 거부를 바꾸고 다시 철회할 수 있다", async () => {
-    page.reconfigure({ url: "https://maplemvpcalculator.com/privacy#analytics" });
+  it.each(["/privacy", "/privacy-20270113"])("%s에서 기존 거부를 바꾸고 다시 철회할 수 있다", async (path) => {
+    page.reconfigure({ url: `https://maplemvpcalculator.com${path}#analytics` });
     document.body.innerHTML = '<section id="analytics-settings"></section>';
     localStorage.setItem("mvpAnalyticsChoice_v1", "no");
     const { hasAnalyticsConsent } = await import("./analyticsConsent.js");
@@ -93,5 +93,20 @@ describe("이용 통계 동의", () => {
     button("동의 철회").click();
     expect(hasAnalyticsConsent()).toBe(false);
     expect(choice()).toBe("no");
+  });
+
+  it("다른 탭에서 철회하면 설정 화면과 통계 수집기에 즉시 알린다", async () => {
+    document.body.innerHTML = '<section id="analytics-settings"></section>';
+    localStorage.setItem("mvpAnalyticsChoice_v1", "yes");
+    const { hasAnalyticsConsent } = await import("./analyticsConsent.js");
+    const changed = vi.fn();
+    window.addEventListener("mvp-analytics-preference", changed);
+    expect(button("동의 철회")).toBeDefined();
+    localStorage.setItem("mvpAnalyticsChoice_v1", "no");
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "mvpAnalyticsChoice_v1", newValue: "no" }));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(hasAnalyticsConsent()).toBe(false);
+    expect(button("동의 철회")).toBeUndefined();
+    expect(button(accept)).toBeDefined();
   });
 });

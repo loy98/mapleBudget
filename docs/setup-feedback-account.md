@@ -20,7 +20,7 @@ Supabase 대시보드 → **SQL Editor** → `supabase/schema.sql` **전체를 �
 | `feedback` 트리거 | 클라이언트가 보낸 상태·답변은 무시하고 덮어씀 / 첨부 경로는 본인 폴더만 / 게스트 첨부 금지 |
 | `feedback` 트리거 | `reply` 를 채우면 상태가 자동으로 `answered` + `replied_at` 기록 |
 | Storage 버킷 | `feedback-attachments` (비공개, 5MB, 이미지만) + 본인 폴더·규약 경로만 업로드 + 시간당 20개 상한 + 본인 파일 삭제 |
-| RPC | `delete_account()` — 앱의 '계정 삭제' 버튼이 호출 |
+| RPC | `delete_account_confirmed(uuid, boolean)` — 현재 계정과 화면에서 확인한 삭제 범위를 서버에서 대조 |
 
 로컬 PostgreSQL 18 에 스텁을 세우고 **17개 항목을 실측**해 두었다(권한·트리거·탈퇴 시 남의 데이터 보존까지).
 
@@ -75,7 +75,7 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 동작:
 - **Insert** 시 운영자(`FEEDBACK_NOTIFY_TO`)에게 접수 사실만 알린다. 본문과 연락처, 첨부는 대시보드에서 확인한다.
 - **Update** 시 답변이 새로 등록되고 회신 이메일이 있으면 회원에게는 ‘내 문의’로 안내하고 게스트에게는 답변을 보낸다. 원래 문의는 포함하지 않는다.
-- 현행 테이블에는 `consent_version` 열이 없다. 추후 이 열을 추가하면 해당 값이 `privacy-v2`인 문의만 회신 대상이 되므로 앱과 DB를 함께 전환해야 한다.
+- 선택 정보를 보낸 새 문의에는 `consent_version`이 기록된다. `privacy-v2`인 문의에만 이메일로 회신한다. 기존 문의에는 동의를 소급하지 않는다. 구 버전 화면에서 선택 정보를 포함한 접수가 실패하면 새로고침한다.
 
 메일 발송이 실패해도 함수는 200 을 돌려준다(웹훅 무한 재시도 방지). 실패 사유는
 대시보드 → Edge Functions → `feedback-notify` → **Logs** 에서 본다.
@@ -100,22 +100,8 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 - **유저는 자기 첨부를 지울 수 있다.** 전송 실패로 남은 고아 파일을 정리하고, 탈퇴 시 실물 파일을
   실제로 파기하려면 그 권한이 필요하다(SQL 로 행만 지우면 파일은 백엔드에 남는다).
   대가로, 이미 보낸 문의의 첨부도 유저가 지울 수 있다 — 자기 데이터를 지울 권리를 더 무겁게 봤다.
-- **탈퇴 시 첨부는 파기된다.** 문의 글(본문)만 익명 상태로 남는다 — 첨부 경로에는 uid 가 박혀 있어
-  남겨 두면 탈퇴한 사람의 문의들을 uid 로 다시 꿸 수 있다(= 익명화가 절반만 참이 된다).
-- 스토리지 사용량은 가끔 확인할 것. 오래된 문의의 첨부를 지우면 용량이 회수된다.
+- 탈퇴 시 첨부를 정리한다. 2027년 1월 13일 0시(한국 시간) 이전에는 계정과 문의의 연결을 끊고 이후에는 계정에 연결된 문의와 답변도 삭제한다. 예전 화면에서 확인한 삭제 범위가 서버 기준과 다르면 요청을 중단한다.
 
-### 고아 첨부 청소 (가끔)
+### 만료와 첨부 정리
 
-탈퇴는 **계정 삭제(되돌릴 수 없는 쪽)를 먼저 확정하고** 그다음에 브라우저가 실물 파일을 지운다.
-그 마지막 단계가 실패하면(탭을 닫았거나 네트워크가 끊겼거나) 파일이 남는다. **찾을 수 있게 설계돼 있다** —
-소유자가 끊긴(`owner is null`) 객체가 그것이다:
-
-```sql
--- 남은 고아 첨부 확인
-select name, created_at from storage.objects
- where bucket_id = 'feedback-attachments' and owner is null
- order by created_at;
-```
-
-지우는 것은 **SQL 이 아니라 대시보드에서** 한다(Storage → `feedback-attachments` → 해당 파일 삭제).
-SQL 로 행만 지우면 실물 파일이 백엔드에 남아 용량도 회수되지 않고 존재도 추적할 수 없게 된다.
+[운영 절차](privacy-cleanup.md)를 따른다. 소유자 열 하나만 비어 있어도 다른 계정이나 문의에서 사용하는 첨부일 수 있다. 삭제 대상은 DB와 Storage 양쪽을 대조한다.

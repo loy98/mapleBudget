@@ -29,6 +29,7 @@ import ToastHost from "./components/ui/Toast.jsx";
 import RestoreReloadModal from "./components/RestoreReloadModal.jsx";
 import { toast, queueToast, flushQueuedToast } from "./lib/toast.js";
 import { analytics } from "./lib/analytics.js";
+import { useAccountPolicy } from "./lib/useAccountPolicy.js";
 
 // 후원 수단이 하나도 설정돼 있지 않으면 진입점 자체를 감춘다(빈 모달을 열게 두지 않는다).
 // 설정은 상수라 렌더마다 같다 → 모듈 스코프에서 한 번만 계산.
@@ -75,6 +76,7 @@ function rowsChanged(previous, next) {
 }
 
 export default function App() {
+  const revisedPolicy = useAccountPolicy();
   const [screen, setTab] = useState("calc");
   const tab = screen === "entry" ? "log" : screen;
   const [{ settings, charges, items }, setCalcState] = useState(loadCalcState);
@@ -299,6 +301,11 @@ export default function App() {
       </header>
 
       <StorageAlert onExport={exportCurrent} />
+      {!revisedPolicy && (
+        <p className="policy-notice">
+          <a href="/legal-notice">2027년 1월 13일부터 로그인·문의 연령과 탈퇴 시 삭제 범위가 바뀝니다</a>
+        </p>
+      )}
 
       {/* 탭 줄 오른쪽에 후원 버튼. 헤더(로그인·테마·도움말)보다 한 칸 아래라 헤더가 붐비지 않으면서도
           첫 화면에서 바로 보인다. */}
@@ -366,6 +373,8 @@ export default function App() {
           <a href="/privacy"><strong>개인정보처리방침</strong></a>
           <span aria-hidden="true"> · </span>
           <a href="/terms">이용약관</a>
+          <span aria-hidden="true"> · </span>
+          <a href="/legal-notice">약관·방침 변경 안내</a>
         </p>
         <p className="disclaimer">
           본 사이트는 넥슨코리아 및 「메이플스토리」와 무관한 비공식 팬 사이트입니다.

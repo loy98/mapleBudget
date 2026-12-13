@@ -27,7 +27,7 @@ end $$;
 -- 실패해야 하는 문장을 실행한다. 성공해 버리면 그 자체가 결함이다.
 -- ⚠ '❌' 를 exception 블록 **안에서** raise 하면 자기 핸들러가 그것마저 잡아 초록불이 된다(실제로 그랬다).
 --   그래서 성공 여부를 플래그로 들고 나와 블록 밖에서 판정한다.
-create or replace function pg_temp.must_fail(sql text, what text) returns void language plpgsql as $$
+create or replace function pg_temp.must_fail(sql text, what text, expected text default null) returns void language plpgsql as $$
 declare
   passed boolean := false;
   state  text;
@@ -36,6 +36,7 @@ begin
     execute sql;
     passed := true;
   exception when others then
+    if expected is not null and sqlerrm <> expected then raise; end if;
     state := SQLSTATE;
   end;
   if passed then
@@ -47,13 +48,16 @@ end $$;
 -- ============ 1. 상태·답변 위조 차단 ============
 select pg_temp.as_user(:'U1');
 set role authenticated;
-insert into public.feedback (message, category, status, reply)
-  values ('상태를 위조해 본다', 'bug', 'answered', '내가 쓴 가짜 답변');
+insert into public.feedback (message, category, status, reply, user_agent, created_at)
+  values ('상태를 위조해 본다', 'bug', 'answered', '내가 쓴 가짜 답변', 'legacy agent', '2099-01-01');
 reset role;
 
 do $$
 declare r record;
 begin
+  if exists (select 1 from public.feedback where user_agent is not null or created_at > now()) then
+    raise exception '제출자가 보낸 UA 또는 미래 날짜가 저장됨';
+  end if;
   select status, reply, replied_at into r from public.feedback order by id desc limit 1;
   if r.status <> 'received' or r.reply is not null or r.replied_at is not null then
     raise exception '❌ 클라이언트가 보낸 상태/답변이 살아남았다: %', r;
@@ -63,9 +67,25 @@ end $$;
 
 -- ============ 2. 첨부 경로 검증 ============
 select pg_temp.as_user(:'U1');
+insert into storage.objects (bucket_id, name, created_at)
+  values ('feedback-attachments', :'U1' || '/old.png', now() - interval '1 hour');
 set role authenticated;
-insert into public.feedback (message, attachments)
-  values ('내 폴더 첨부', jsonb_build_array(:'U1' || '/a.png', :'U1' || '/b.jpg'));
+insert into storage.objects (bucket_id, name) values
+  ('feedback-attachments', :'U1' || '/a.png'), ('feedback-attachments', :'U1' || '/b.jpg');
+select pg_temp.must_fail(
+  format('insert into public.feedback (message, attachments) values (%L, %L::jsonb)',
+         '동의 없는 첨부', jsonb_build_array(:'U1' || '/a.png')::text),
+  '동의 없는 첨부', 'feedback_consent_required');
+select pg_temp.must_fail(
+  format('insert into public.feedback (message, consent_version, attachments) values (%L, %L, %L::jsonb)',
+         '만료', 'privacy-v2', jsonb_build_array(:'U1' || '/old.png')::text),
+  '업로드 후 1시간 지난 첨부', 'feedback_bad_attachment');
+select pg_temp.must_fail(
+  format('insert into public.feedback (message, consent_version, attachments) values (%L, %L, %L::jsonb)',
+         '누락', 'privacy-v2', jsonb_build_array(:'U1' || '/missing.png')::text),
+  '실제 파일이 없는 첨부', 'feedback_bad_attachment');
+insert into public.feedback (message, email, consent_version, attachments)
+  values ('내 폴더 첨부', 'member@example.com', 'privacy-v2', jsonb_build_array(:'U1' || '/a.png', :'U1' || '/b.jpg'));
 reset role;
 do $$ begin raise notice '✅ 본인 폴더 첨부는 통과'; end $$;
 
@@ -96,9 +116,34 @@ select pg_temp.must_fail(
   format('insert into public.feedback (message, attachments) values (%L, %L::jsonb)',
          '게스트 첨부', jsonb_build_array('anon/x.png')::text),
   '게스트(anon) 첨부');
-insert into public.feedback (message) values ('게스트 문의는 된다');
+select pg_temp.must_fail(
+  $q$insert into public.feedback (message,email) values ('누락', 'guest@example.com')$q$,
+  '동의 없는 이메일', 'feedback_consent_required');
+select pg_temp.must_fail(
+  $q$insert into public.feedback (message,email,consent_version) values ('구버전', 'guest@example.com', 'privacy-v1')$q$,
+  '구버전 동의', 'feedback_consent_required');
+insert into public.feedback (message,email,consent_version)
+  values ('게스트 문의는 된다', 'guest@example.com', 'privacy-v2');
 reset role;
-do $$ begin raise notice '✅ 게스트: 첨부는 막고 문의는 받는다'; end $$;
+do $$ begin
+  if (select count(*) from public.feedback where consent_version = 'privacy-v2') <> 2
+    or (select count(*) from public.feedback where consent_version is null) <> 1 then
+    raise exception '선택 정보와 동의 버전 불일치';
+  end if;
+end $$;
+
+begin;
+set local role anon;
+insert into public.feedback (message) values ('구 앱 본문만 접수');
+insert into public.feedback (message, email, consent_version) values ('공백 이메일', '   ', 'privacy-v2');
+reset role;
+do $$ begin
+  if (select count(*) from public.feedback where message in ('구 앱 본문만 접수', '공백 이메일')
+      and consent_version is null and email is null) <> 2 then
+    raise exception '본문만 접수한 문의에 동의 버전 또는 이메일이 기록됨';
+  end if;
+end $$;
+rollback;
 
 -- ============ 4. 열람 범위 (RLS) ============
 select pg_temp.as_user(:'U2');
@@ -195,7 +240,7 @@ set role authenticated;
 do $$
 declare i int;
 begin
-  for i in 1..19 loop
+  for i in 1..17 loop
     insert into storage.objects (bucket_id, name)
       values ('feedback-attachments', current_setting('request.jwt.claim.sub') || '/f' || i || '.png');
   end loop;
@@ -210,10 +255,33 @@ reset role;
 select pg_temp.as_guest();
 set role anon;
 select pg_temp.must_fail('select public.delete_account()', '게스트의 계정 삭제 호출');
+select pg_temp.must_fail('select public.delete_account_confirmed(null, true)', '게스트의 탈퇴 확인 호출');
 reset role;
 
+-- 격리 DB의 트랜잭션에서만 서버 시각을 개정 시행 직전과 정확히 시행 순간으로 모의한다.
+create or replace function pg_temp.set_deletion_time(at_time timestamptz) returns void language plpgsql as $$
+declare f text := pg_get_functiondef('public.delete_account_confirmed(uuid,boolean)'::regprocedure);
+begin
+  if strpos(f, 'statement_timestamp()') = 0 then raise exception '시행 시점 조건 확인 필요'; end if;
+  execute replace(f, 'statement_timestamp()', format('%L::timestamptz', at_time));
+end $$;
+begin;
+select pg_temp.set_deletion_time('2027-01-12 23:59:59.999999+09');
 select pg_temp.as_user(:'U1');
 set role authenticated;
+select pg_temp.must_fail(format('select public.delete_account_confirmed(%L, false)', :'U2'),
+  '다른 계정을 확인함', 'account_changed');
+select pg_temp.must_fail(format('select public.delete_account_confirmed(%L, true)', :'U1'),
+  '시행 전에 문의 삭제를 요청함', 'account_policy_changed');
+savepoint before_legacy;
+select public.delete_account_confirmed(:'U1', false);
+reset role;
+do $$ begin
+  if exists (select from auth.users where id = auth.uid()) or
+     not exists (select from public.feedback where message = '내 폴더 첨부' and user_id is null)
+    then raise exception '시행 전 신규 앱의 탈퇴 처리 불일치'; end if;
+end $$;
+rollback to before_legacy;
 select public.delete_account();
 reset role;
 
@@ -258,5 +326,32 @@ begin
 
   raise notice '✅ 탈퇴: 계정·동기화 데이터 삭제 / 문의는 익명화 보존 / 남의 계정 무사';
 end $$;
+rollback;
+
+begin;
+select pg_temp.set_deletion_time('2027-01-13 00:00:00+09');
+select pg_temp.as_user(:'U1');
+set local role authenticated;
+select pg_temp.must_fail('select public.delete_account()', '시행 후 구 앱 탈퇴', 'account_policy_changed');
+select pg_temp.must_fail(format('select public.delete_account_confirmed(%L, false)', :'U1'),
+  '이전 안내를 보고 시행 후 탈퇴', 'account_policy_changed');
+select pg_temp.must_fail(format('select public.delete_account_confirmed(%L, null)', :'U1'),
+  '삭제 확인 누락', 'account_policy_changed');
+select public.delete_account_confirmed(:'U1', true);
+reset role;
+do $$ begin
+  if exists (select from auth.users where id = auth.uid())
+     or exists (select from public.user_data where user_id = auth.uid())
+     or exists (select from public.feedback where message in ('내 폴더 첨부', '상태를 위조해 본다'))
+     or exists (select from public.feedback_throttle where bucket = 'u:' || auth.uid()::text)
+    then raise exception '시행 후 탈퇴한 계정의 자료가 남았다'; end if;
+  if (select count(*) from public.feedback) <> 2
+     or not exists (select from public.feedback where message = 'U2 의 문의' and reply = '재답변')
+     or not exists (select from public.feedback where email = 'guest@example.com')
+     or not exists (select from public.feedback_throttle where bucket = 'u:22222222-2222-2222-2222-222222222222')
+    then raise exception '다른 계정 또는 게스트 문의 자료가 사라졌다'; end if;
+  raise notice '✅ 시행 후 본인 문의와 제한 기록 삭제, 다른 계정 및 게스트 자료 보존';
+end $$;
+rollback;
 
 \echo '=== 모든 SQL 실측 통과 ==='

@@ -1,7 +1,7 @@
 const preferenceKey = "mvpAnalyticsChoice_v1";
 const effectiveAt = Date.parse("2026-12-21T00:00:00+09:00");
 
-function readChoice() {
+export function readChoice() {
   try {
     return localStorage.getItem(preferenceKey);
   } catch {
@@ -87,7 +87,7 @@ function showPreferences() {
     description.textContent = (readChoice() === "no" ? "이용 통계 수집이 꺼져 있습니다. " : "")
       + "서비스 개선을 위해 방문 경로와 계산기 이용 통계를 수집합니다. 동의하지 않아도 모든 기능을 이용할 수 있습니다.";
     const details = document.createElement("small");
-    details.textContent = "무작위 브라우저·방문 ID, 첫 화면, 로그인·사용 여부, 방문 시각, 10초 체류와 빠른 이탈 여부를 90일간 보관합니다.";
+    details.textContent = "무작위 브라우저·방문 ID, 첫 화면, 로그인·사용 여부, 방문 시각, 10초 체류와 빠른 이탈 여부를 최대 90일간 보관합니다. 동의를 철회하면 이 브라우저의 기록 삭제를 요청합니다.";
     description.append(details);
     action("거부", () => choose("no"));
     action("만 14세 이상 · 동의", () => choose("yes"));
