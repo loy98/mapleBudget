@@ -84,8 +84,16 @@ select pg_temp.must_fail(
   format('insert into public.feedback (message, consent_version, attachments) values (%L, %L, %L::jsonb)',
          '누락', 'privacy-v2', jsonb_build_array(:'U1' || '/missing.png')::text),
   '실제 파일이 없는 첨부', 'feedback_bad_attachment');
-insert into public.feedback (message, email, consent_version, attachments)
-  values ('내 폴더 첨부', 'member@example.com', 'privacy-v2', jsonb_build_array(:'U1' || '/a.png', :'U1' || '/b.jpg'));
+select pg_temp.must_fail(
+  format('insert into public.feedback (message, email, consent_version, attachments) values (%L, %L, %L, %L::jsonb)',
+         '회원 이메일', 'member@example.com', 'privacy-v2', jsonb_build_array(:'U1' || '/a.png')::text),
+  '첨부에 동의해도 이메일 회신은 중단', 'feedback_email_paused');
+select pg_temp.must_fail(
+  format('insert into public.feedback (message, consent_version, attachments) values (%L, %L, %L::jsonb)',
+         '구버전 첨부', 'privacy-v1', jsonb_build_array(:'U1' || '/a.png')::text),
+  '구버전 동의로 첨부', 'feedback_consent_required');
+insert into public.feedback (message, consent_version, attachments)
+  values ('내 폴더 첨부', 'privacy-v2', jsonb_build_array(:'U1' || '/a.png', :'U1' || '/b.jpg'));
 reset role;
 do $$ begin raise notice '✅ 본인 폴더 첨부는 통과'; end $$;
 
@@ -118,16 +126,19 @@ select pg_temp.must_fail(
   '게스트(anon) 첨부');
 select pg_temp.must_fail(
   $q$insert into public.feedback (message,email) values ('누락', 'guest@example.com')$q$,
-  '동의 없는 이메일', 'feedback_consent_required');
+  '동의 없는 이메일', 'feedback_email_paused');
 select pg_temp.must_fail(
   $q$insert into public.feedback (message,email,consent_version) values ('구버전', 'guest@example.com', 'privacy-v1')$q$,
-  '구버전 동의', 'feedback_consent_required');
-insert into public.feedback (message,email,consent_version)
-  values ('게스트 문의는 된다', 'guest@example.com', 'privacy-v2');
+  '구버전 이메일 동의', 'feedback_email_paused');
+select pg_temp.must_fail(
+  $q$insert into public.feedback (message,email,consent_version) values ('게스트 이메일', 'guest@example.com', 'privacy-v2')$q$,
+  '게스트 이메일 회신 중단', 'feedback_email_paused');
+insert into public.feedback (message) values ('게스트 문의는 된다');
 reset role;
 do $$ begin
-  if (select count(*) from public.feedback where consent_version = 'privacy-v2') <> 2
-    or (select count(*) from public.feedback where consent_version is null) <> 1 then
+  if exists (select from public.feedback where email is not null)
+    or (select count(*) from public.feedback where consent_version = 'privacy-v2' and message = '내 폴더 첨부') <> 1
+    or (select count(*) from public.feedback where consent_version is null) <> 2 then
     raise exception '선택 정보와 동의 버전 불일치';
   end if;
 end $$;
@@ -252,6 +263,9 @@ select pg_temp.must_fail(
 reset role;
 
 -- ============ 7. 계정 삭제 (delete_account) ============
+-- 회신 중단 전에 접수했던 회원·게스트 문의를 모의해 기존 기록에 대한 탈퇴 처리를 확인한다.
+update public.feedback set email = 'member@example.com' where message = '내 폴더 첨부';
+update public.feedback set email = 'guest@example.com', consent_version = 'privacy-v2' where message = '게스트 문의는 된다';
 select pg_temp.as_guest();
 set role anon;
 select pg_temp.must_fail('select public.delete_account()', '게스트의 계정 삭제 호출');

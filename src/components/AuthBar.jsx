@@ -184,7 +184,9 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
             <b>로그인하면 기기 간에 기록을 동기화해요.</b>
             <p>인증에 이메일과 계정 ID가 필요해요. Google 로그인 시 이름과 프로필 사진 주소도 전달돼요.</p>
             <p>계정 정보와 동기화한 설정·아이템·거래 기록은 탈퇴할 때까지 보관해요. 로그인 없이도 계산할 수 있어요.</p>
+            <p>인증 과정에서 해외 서버를 이용할 수 있고, 이메일로 로그인하면 발송 사본이 운영자 Gmail에 남을 수 있어요.</p>
             <a href="/privacy" target="_blank" rel="noopener noreferrer">개인정보처리방침</a> ·{" "}
+            <a href="/privacy#transfer" target="_blank" rel="noopener noreferrer">외부 처리·국외 이전</a> ·{" "}
             <a href="/terms" target="_blank" rel="noopener noreferrer">이용약관</a>
           </div>
           {requireAge && <label className="account-check">
