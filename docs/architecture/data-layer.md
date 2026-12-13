@@ -30,9 +30,9 @@
 - **`loadCalMode()` / `saveCalMode(m)`** — 달력 보기 로컬 저장(동기화 안 함).
 
 ## 클라우드 스냅샷
-- **`localSnapshot()`** → `{calc, my_items, ledger}`(localStorage 3키 읽기) — 병합 입력.
+- **`localSnapshot()`**은 브라우저에 저장한 세 키를 읽는다. 최초 동기화 때 다른 탭의 저장본과 현재 메모리의 거래를 함께 반영한다.
 - **`writeLocalSnapshot({calc, my_items, ledger})`** → 3키 쓰기(현재 미사용, 잠재 유틸).
 
 ## 내보내기 / 가져오기
-- **`exportAll()`** — calc/myItems/ledger/**calMode** 포함 JSON 다운로드(백업 편의로 calMode 포함).
-- **`importAll(text)`** — `app: "mvp-calculator"` 검증 후 localStorage 복원. 성공 시 App이 `location.reload()`로 상태 재초기화.
+- **`exportAll(snapshot)`**은 현재 calc, myItems, ledger와 로컬 calMode를 JSON으로 내보낸다. 저장 공간 경고, 하단 백업, 탈퇴 전 백업 모두 같은 함수를 쓴다. 용량 경고는 저장에 실패한 키별로 해제한다.
+- **`importAll(text)`**는 데이터와 복원 표시를 모두 저장해야 성공한다. 도중에 실패하면 기록을 역순으로 되돌리며, 성공 시 App이 새로고침해 복원본을 읽는다.

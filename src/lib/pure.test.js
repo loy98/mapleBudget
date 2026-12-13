@@ -174,6 +174,23 @@ describe("withRowKeys", () => {
 });
 
 describe("parseCalcState / serializeCalcState", () => {
+  it("분할 횟수에 맞는 직접 입력액은 0을 포함해 동기화 후에도 유지한다", () => {
+    [1, 2, 3, 7, 13].forEach((n, i) => {
+      const splitAmounts = Array.from({ length: n }, (_, j) => j * 10000);
+      const calc = serializeCalcState({ months: String(i), splitAmounts }, [], []);
+      const local = { calc, my_items: [], ledger: emptyLedger() };
+      const remote = { ...local, calc: { months: "0", splitAmounts: null } };
+      const uploaded = mergeForUpload(local, remote);
+      const { snapshot } = mergeSnapshots(remote, uploaded);
+      expect(parseCalcState(snapshot.calc).settings.splitAmounts).toEqual(splitAmounts);
+    });
+  });
+  it("이전 설정과 잘못된 분할 금액은 균등 분할로 연다", () => {
+    for (const splitAmounts of [undefined, {}, [1], [1, 2, 3], [0, "1"], [0, -1], [0, 1.5], [0, 2 ** 53], Array(2)]) {
+      expect(parseCalcState({ months: "1", splitAmounts }).settings.splitAmounts).toBeNull();
+    }
+    expect(parseCalcState({ months: 99, splitAmounts: [100] }).settings.months).toBe("0");
+  });
   it("null 이면 기본값 + charges/items에 _k", () => {
     const s = parseCalcState(null);
     expect(s.settings.mesoRate).toBeDefined();
@@ -183,7 +200,7 @@ describe("parseCalcState / serializeCalcState", () => {
   it("제공된 설정은 유지, 없는 키는 기본값", () => {
     const s = parseCalcState({ mesoRate: 9999 });
     expect(s.settings.mesoRate).toBe(9999);
-    expect(s.settings.giftRatio).toBeDefined(); // 기본값 채움
+    expect(s.settings.giftCashQuote).toBeDefined(); // 기본값 채움
   });
   it("빈 문자열/누락 설정은 기본값으로 폴백", () => {
     const s = parseCalcState({ mesoRate: "" });
@@ -193,7 +210,7 @@ describe("parseCalcState / serializeCalcState", () => {
     const ser = serializeCalcState({ mesoRate: 3200, giftRatio: 8100 }, [{ name: "x", rate: 5, limit: 0 }], [{ name: "i", cash: 100 }]);
     const parsed = parseCalcState(ser);
     expect(parsed.settings.mesoRate).toBe(3200);
-    expect(parsed.settings.giftRatio).toBe(8100);
+    expect(parsed.settings.giftCashQuote).toBe(8100);
     expect(parsed.charges[0].name).toBe("x");
     expect(parsed.items[0].name).toBe("i");
   });
@@ -432,7 +449,7 @@ describe("resolveRules", () => {
     expect(resolveRules([])).toMatchObject(DEFAULT_RULES);
   });
   it("유효한 스칼라만 덮어쓴다", () => {
-    const r = resolveRules({ feeMvp: 2, feeBase: "5", mileageAccrual: 0.1 });
+    const r = resolveRules([{ effectiveFrom: "2026-12-01", feeMvp: 2, feeBase: "5", mileageAccrual: 0.1 }], "2026-12-02");
     expect(r.feeMvp).toBe(2);
     expect(r.feeBase).toBe(DEFAULT_RULES.feeBase); // 문자열은 거부
     expect(r.mileageAccrual).toBe(0.1);
@@ -489,7 +506,8 @@ describe("computeForecast — 이번 주 포함", () => {
   it("이번 주에 이미 쓴 과금은 계획값으로 대체되지 않고 함께 잡힌다", () => {
     // 회귀: 예전엔 includeThis 일 때 o=0 이 x[0](=T/13)로 '대체'되어 실제 500,000원이 사라졌다.
     const fc = computeForecast(led(500000), 0.3, 4, "weekly", true, 10000);
-    expect(fc.rows[0].sum).toBeCloseTo(500000 + T / 13, 6);
+    expect(fc.rows[0].charge).toBe(T - 500000);
+    expect(fc.rows[0].sum).toBe(T);
   });
 
   it("과금 주가 아닌 시점(month1)이어도 이번 주 실적은 보존된다", () => {
@@ -512,9 +530,10 @@ describe("computeForecast — 이번 주 포함", () => {
     }
   });
 
-  it("includeThis=false 는 기존 동작을 그대로 보존한다", () => {
+  it("다음 주 시작 시 이번 주 기록을 차감한다", () => {
     const fc = computeForecast(led(500000), 0.3, 4, "weekly", false, 10000);
-    expect(fc.rows[0].sum).toBeCloseTo(500000 + T / 13, 6); // o=0 실적 + o=1 계획
+    expect(fc.rows[0].charge).toBe(T - 500000);
+    expect(fc.rows[0].sum).toBe(T); // o=0 실적 + o=1 계획
     expect(fc.startOff).toBe(1);
   });
 });
@@ -594,7 +613,7 @@ describe("resolveRules — Codex 재검수 반영", () => {
     const t = [{ name: "a", amt: 1 }, { name: "b", amt: 2 }];
     expect(resolveRules({ tiers: t }).tiers).toEqual(t);
   });
-  it("schema.sql 시드의 rules 가 검증을 통과한다", () => {
+  it("기존 DB 시드에 개편 이력을 적용한다", () => {
     // 시드가 거부되면 DB 설정이 조용히 무시되고 폴백만 쓰인다.
     const seed = {
       feeMvp: 3, feeBase: 5, mileageAccrual: 0.05,
@@ -606,8 +625,8 @@ describe("resolveRules — Codex 재검수 반영", () => {
     const r = resolveRules(seed);
     expect(r.feeMvp).toBe(3);
     expect(r.feeBase).toBe(5);
-    expect(r.mileageAccrual).toBe(0.05);
-    expect(r.tiers).toEqual(seed.tiers);
+    expect(r.mileageAccrual).toBe(0);
+    expect(r.tiers).toEqual(TIERS);
   });
 });
 
@@ -1140,6 +1159,11 @@ describe("저장소 손상 방어 (B-3)", () => {
     expect(r.ok).toBe(true);
     expect(JSON.parse(store.get(LKEY)).buys[0].id).toBe("new");
   });
+  it("백업에서 분할 주기와 회차별 금액을 함께 복원한다", () => {
+    const calc = { months: "2", splitAmounts: [10000, 0, 20000] };
+    expect(importAll(JSON.stringify({ app: "mvp-calculator", calc })).ok).toBe(true);
+    expect(loadCalcState().settings).toMatchObject(calc);
+  });
 
   it("가져오기 중 공간이 부족하면 조용히 반쪽 복원하지 않고 알린다", () => {
     failWrites.add(LKEY);
@@ -1358,7 +1382,7 @@ describe("B-5 · 마일리지 결제 비율은 규칙이지 설정이 아니다"
 
   it("settings 에 mileageRate 가 없다", () => {
     expect(DEFAULT_SETTINGS.mileageRate).toBeUndefined();
-    expect(DEFAULT_RULES.mileageRate).toBe(30);
+    expect(DEFAULT_RULES.mileageRate).toBe(0);
   });
 
   it("사용자가 settings 에 mileageRate 를 심어도 계산에 영향이 없다", () => {
@@ -1380,7 +1404,7 @@ describe("B-5 · 마일리지 결제 비율은 규칙이지 설정이 아니다"
   });
 
   it("규칙이 바뀌면(app_config) 계산도 바뀐다 — 그게 유일한 변경 경로다", () => {
-    const r20 = resolveRules({ mileageRate: 20 });
+    const r20 = resolveRules({ mileageRate: 20 }, "2026-07-01");
     expect(r20.mileageRate).toBe(20);
     const c = computeCalc(DEFAULT_SETTINGS, DEFAULT_CHARGES, [], r20);
     expect(c.mileageR).toBeCloseTo(0.2, 10);
@@ -1388,7 +1412,7 @@ describe("B-5 · 마일리지 결제 비율은 규칙이지 설정이 아니다"
 
   it("mileageRate = 100 은 거부한다 (buildPlan 에 NaN/Infinity 유입)", () => {
     expect(resolveRules({ mileageRate: 100 }).mileageRate).toBe(DEFAULT_RULES.mileageRate);
-    expect(resolveRules({ mileageRate: 99 }).mileageRate).toBe(99);
+    expect(resolveRules({ mileageRate: 99 }, "2026-07-01").mileageRate).toBe(99);
   });
 });
 
@@ -1401,7 +1425,7 @@ describe("B-5 · 발효일 있는 규칙 이력", () => {
 
   it("객체(단일 규칙)도 그대로 받는다 — 하위 호환", () => {
     const h = resolveRuleHistory({ feeMvp: 2 });
-    expect(h).toHaveLength(1);
+    expect(h).toHaveLength(3);
     expect(h[0].feeMvp).toBe(2);
     expect(rulesAt(h, "1999-01-01").feeMvp).toBe(2); // 언제든 유효
   });
@@ -1422,11 +1446,11 @@ describe("B-5 · 발효일 있는 규칙 이력", () => {
 
   it("순서가 뒤섞여 있어도 발효일 오름차순으로 정렬한다", () => {
     const h = resolveRuleHistory([HIST[1], HIST[0]]);
-    expect(h.map((e) => e.mileageRate)).toEqual([40, 30]);
+    expect(h.map((e) => e.mileageRate)).toEqual([40, 30, 30, 0]);
   });
 
   it("malformed 원소는 버리고, 전부 malformed 면 기본값", () => {
-    expect(resolveRuleHistory([null, "x", 3])[0]).toMatchObject(DEFAULT_RULES);
+    expect(rulesAt(resolveRuleHistory([null, "x", 3]), "2026-12-01")).toMatchObject(DEFAULT_RULES);
     const h = resolveRuleHistory([{ effectiveFrom: "not-a-date", feeMvp: 2 }]);
     expect(h[0].feeMvp).toBe(2); // 규칙은 살리되 발효일만 EPOCH 로
   });
@@ -1669,10 +1693,10 @@ describe("B-5 · 미래 발효 규칙은 지금 적용되지 않는다 (Codex F1
 
   it("미래 발효 규칙만 있는 이력에서 '지금'은 코드 기본값을 쓴다", () => {
     const h = resolveRuleHistory([{ effectiveFrom: "2030-01-01", mileageRate: 50, feeBase: 8 }], TODAY);
-    expect(rulesAt(h, TODAY).mileageRate).toBe(DEFAULT_RULES.mileageRate);
+    expect(rulesAt(h, TODAY).mileageRate).toBe(30);
     expect(rulesAt(h, TODAY).feeBase).toBe(DEFAULT_RULES.feeBase);
     expect(resolveRules([{ effectiveFrom: "2030-01-01", mileageRate: 50 }], TODAY).mileageRate)
-      .toBe(DEFAULT_RULES.mileageRate);
+      .toBe(30);
   });
 
   it("그 규칙은 발효일이 되면 적용된다", () => {
@@ -2490,10 +2514,11 @@ describe("hasFeeBenefit — CalcTab 의 재구현 제거", () => {
     });
   });
 
-  it("MVP 브론즈(1) 이상이거나 프리미엄 PC방이면 우대", () => {
+  it("MVP 실버(2) 이상이거나 프리미엄 PC방이면 우대", () => {
     expect(hasFeeBenefit("0", "0")).toBe(false);
     expect(hasFeeBenefit("0", "1")).toBe(true);
-    expect(hasFeeBenefit("1", "0")).toBe(true);
+    expect(hasFeeBenefit("1", "0")).toBe(false);
+    expect(hasFeeBenefit("2", "0")).toBe(true);
     expect(hasFeeBenefit("6", "0")).toBe(true);
   });
 });

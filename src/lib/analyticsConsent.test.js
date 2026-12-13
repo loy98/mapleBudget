@@ -70,6 +70,17 @@ describe("이용 통계 동의", () => {
     expect(hasAnalyticsConsent()).toBe(false);
   });
 
+  it("철회 선택을 저장할 공간이 없어도 기존 동의를 해제한다", async () => {
+    document.body.innerHTML = '<section id="analytics-settings"></section>';
+    localStorage.setItem("mvpAnalyticsChoice_v1", "yes");
+    const { hasAnalyticsConsent } = await import("./analyticsConsent.js");
+    const write = vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    button("동의 철회").click();
+    write.mockRestore();
+    expect(hasAnalyticsConsent()).toBe(false);
+    expect(choice()).toBeNull();
+  });
+
   it("개인정보처리방침에서는 기존 거부를 바꾸고 다시 철회할 수 있다", async () => {
     page.reconfigure({ url: "https://maplemvpcalculator.com/privacy#analytics" });
     document.body.innerHTML = '<section id="analytics-settings"></section>';

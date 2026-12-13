@@ -5,31 +5,54 @@
 // 그 파일만 있으면 게스트 모드로 그대로 이어 쓸 수 있다.
 //
 // 모듈 스코프 컴포넌트(렌더 함수 내부 정의 금지 규칙 준수).
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { deleteAccount } from "../lib/cloud.js";
 import { exportAll } from "../lib/storage.js";
+import { queueToast } from "../lib/toast.js";
 import Modal from "./Modal.jsx";
+import "./account-notice.css";
 
 const CONFIRM_WORD = "삭제";
 
-export default function AccountDeleteModal({ email, onClose }) {
+export default function AccountDeleteModal({ userId, currentUserId, email, onClose, onExport = exportAll, onReloadNotice }) {
   const [word, setWord] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [err, setErr] = useState("");
 
   const run = async () => {
-    if (busy || word.trim() !== CONFIRM_WORD) return;
+    if (busyRef.current || word.trim() !== CONFIRM_WORD || currentUserId() !== userId) return;
+    busyRef.current = true;
     setBusy(true);
     setErr("");
-    const { error } = await deleteAccount();
-    if (error) {
+    let cleanupPending;
+    try {
+      const result = await deleteAccount(userId, currentUserId);
+      if (result.error) throw result.error;
+      // 성공 후에는 로그아웃으로 세션이 비어 있을 수 있다. 새 계정 화면은 새로고침하지 않는다.
+      const activeId = currentUserId();
+      if (activeId && activeId !== userId) return;
+      if (result.accountChanged) {
+        if (activeId === userId) onClose();
+        return;
+      }
+      cleanupPending = result.cleanupPending;
+    } catch (error) {
+      busyRef.current = false;
       setBusy(false);
       setErr(
-        error.message === "cloud-disabled"
+        error?.message === "cloud-disabled"
           ? "지금은 계정 삭제를 사용할 수 없어요. 잠시 후 다시 시도해 주세요."
           : "계정 삭제에 실패했어요. 잠시 후 다시 시도하거나, 계속 실패하면 피드백으로 알려주세요."
       );
       return;
+    }
+    if (cleanupPending) {
+      const message = "계정이 삭제됐어요. 일부 첨부 파일의 삭제를 확인하지 못했어요. 개인정보처리방침의 문의처로 알려 주세요.";
+      if (!queueToast("warn", message, { sticky: true })) {
+        onReloadNotice(message);
+        return;
+      }
     }
     // 계정과 이 기기의 계정 데이터가 모두 사라졌다 → 메모리에 남은 React 상태가 자동저장으로
     // 되살아나지 않도록 새로고침한다(로그아웃과 같은 이유).
@@ -37,25 +60,26 @@ export default function AccountDeleteModal({ email, onClose }) {
   };
 
   return (
-    <Modal onClose={busy ? undefined : onClose} label="계정 삭제">
+    <Modal onClose={busy ? undefined : onClose} label="계정 삭제" cardClass="delete-account">
       <>
         <div className="modal-title">계정을 삭제할까요?</div>
         <p className="modal-body">
           <b>{email}</b> 계정과 클라우드에 저장된 <b>계산기 설정 · 내 아이템 · 거래 기록</b>이 지워집니다.
           <br />
-          <b>되돌릴 수 없습니다.</b> 다른 기기에 남아 있던 사본도 다음 접속 때 사라집니다.
+          <b>계정 삭제는 되돌릴 수 없어요.</b>
         </p>
         <ul className="del-list">
-          <li>보내주신 문의는 <b>내용만 남고</b> 작성자·회신 이메일은 지워집니다(익명화).</li>
-          <li>이 브라우저에 저장된 데이터도 함께 지워집니다.</li>
+          <li>문의의 작성자 정보와 회신 이메일, 첨부 이미지를 삭제해요. 문의 내용은 익명화해 접수일로부터 최대 1년간 보관해요.</li>
+          <li>이 브라우저의 계정 데이터와 오류 기록도 지워요.</li>
+          <li>다른 기기의 사본이나 직접 내보낸 백업 파일은 남을 수 있어요.</li>
           <li>계정 없이(게스트로) 계산기를 계속 쓰실 수 있어요.</li>
         </ul>
 
         <div className="del-backup">
-          <button className="btn ghost sm" onClick={exportAll} disabled={busy}>
+          <button className="btn ghost sm" onClick={() => onExport()} disabled={busy}>
             먼저 데이터 내보내기 (백업)
           </button>
-          <span className="hint">지우기 전에 받아두면 나중에 그대로 복원할 수 있어요.</span>
+          <span className="hint">계산기 설정·아이템·거래 기록을 파일로 저장해요. 문의는 포함되지 않아요.</span>
         </div>
 
         <div className="fb-field">

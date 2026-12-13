@@ -30,6 +30,10 @@ describe("LogTab 런타임 렌더", () => {
     const html = renderToStaticMarkup(
       <LogTab ledger={ledger} setLedger={() => {}} myItems={DEFAULT_ITEMS} calc={calc} />
     );
+    expect(html).toContain("최근 거래");
+    expect(html).toContain("월간 달력");
+    expect(html).toContain("MVP 주간");
+    expect(html).toContain("2026-07-10 · 2건");
     expect(html).toContain("주차별 거래 현황");
     expect(html).toContain("품목별 누적 요약");
     // 13주 합계: 구매 12개 / 판매 9개
@@ -52,9 +56,11 @@ describe("LogTab 런타임 렌더", () => {
 
   it("빈 원장도 렌더된다", () => {
     const empty = { buys: [], sells: [], cashes: [], spends: [] };
-    expect(() =>
-      renderToStaticMarkup(<LogTab ledger={empty} setLedger={() => {}} myItems={DEFAULT_ITEMS} calc={calc} />)
-    ).not.toThrow();
+    const props = { ledger: empty, setLedger: () => {}, myItems: DEFAULT_ITEMS, calc };
+    const html = renderToStaticMarkup(<LogTab {...props} />);
+    expect(html).toContain("첫 거래 입력");
+    expect(html).toContain("최근 13주 실적 변화");
+    expect(renderToStaticMarkup(<LogTab {...props} startEntry />)).toContain("어떤 거래를 기록할까요?");
   });
 });
 

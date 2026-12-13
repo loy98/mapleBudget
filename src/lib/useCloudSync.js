@@ -1,28 +1,64 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
   serializeCalcState, parseCalcState, normalizeLedger, normalizeMyItems, localSnapshot,
-  isCloudSynced, markCloudSynced, hasStoredCalc, withRowKeys, isUserTouched,
-  getDataOwner, setDataOwner, clearAccountData, emptyLedger, isRestorePending, getRestorePending, clearRestorePending, lockAccountWrites, RESTORE_KEY,
+  getStorageIssues, KEY, ITEMS_KEY, LKEY,
+  readPendingEdits, savePendingEdits, clearPendingEdits,
+  isCloudSynced, markCloudSynced, hasStoredCalc, isUserTouched,
+  getDataOwner, setDataOwner, clearAccountData, emptyLedger, readRestoreRecord, clearRestorePending, lockAccountWrites, RESTORE_KEY,
   deleteMyItem,
 } from "./storage.js";
-import { planItemMigration, applyItemStamps, validCatalog } from "./items.js";
+import { planItemMigration, applyItemStamps, displayCatalog } from "./items.js";
+import { pendingChanges, applyPendingBase } from "./mergeChanges.js";
 import { onAuthChange, fetchUserData, writeUserData, mergeForUpload, mergeSnapshots, fetchAppConfig, tombstoneClock } from "./cloud.js";
 import { fitsKeepalive, setKeepalive } from "./supabaseClient.js";
-import { CHARGE_METHODS, resolveRuleHistory, rulesAt } from "./constants.js";
+import { legacyMarketDefaults, CHARGE_METHODS, resolveRuleHistory, rulesAt } from "./constants.js";
 import { todayStr } from "./util.js";
 
 // app_config에서 settings로 반영하는 시세 스칼라 키(기본값 적용·force가 공유 → 새 키 추가 시 한 곳만 수정).
-const CONFIG_RATE_KEYS = ["mesoRate", "giftRatio", "marketRatio"];
+const CONFIG_RATE_KEYS = ["mesoRate", "giftCashQuote", "marketRatio"];
 function configRatePatch(cfg, onlyKeys) {
   const patch = {};
   CONFIG_RATE_KEYS.forEach((k) => {
     if ((!onlyKeys || onlyKeys.includes(k)) && cfg[k] != null) patch[k] = cfg[k];
   });
+  if (!onlyKeys && cfg.giftCashQuote == null && cfg.giftMode == null && cfg.giftRatio != null) {
+    patch.giftCashQuote = +cfg.giftRatio;
+  }
+  if (legacyMarketDefaults(cfg)) {
+    // 새 단위로 편집한 호가는 구 서버의 force 목록으로 매번 덮어쓰지 않는다.
+    if (onlyKeys) {
+      delete patch.marketRatio;
+    } else {
+      patch.marketRatio = 1e8 / +cfg.marketRatio;
+    }
+  }
   return patch;
 }
 // 다른 계정 소유의 로컬 데이터를 병합에서 배제할 때 쓰는 '아무것도 없음' 스냅샷.
 // deleted 도 비운다 — 남의 계정 tombstone 이 내 계정 거래를 지우면 안 된다.
 const EMPTY_SNAPSHOT = { calc: {}, my_items: [], ledger: { buys: [], sells: [], cashes: [], spends: [], deleted: {} } };
+
+// 다른 탭이 다시 복원한 경우, 기존 업로드가 새 표시까지 지우면 안 된다.
+function restoreAllowsWrite(uid, pending) {
+  const record = readRestoreRecord();
+  return !record || (pending?.userId === uid && pending.token === record.token);
+}
+
+// 충돌 모달이 열린 동안 들어온 변경은 선택 전 화면을 기준으로 한 번 더 병합한다.
+function includeLaterEdits(selected, before, latest) {
+  return before === latest ? selected : mergeForUpload(latest, selected, Date.now(), { base: before });
+}
+
+function rememberEdits(recovery, base, current) {
+  if (!base || !recovery) return;
+  const changes = pendingChanges(base, current);
+  if (changes) {
+    recovery.marker = savePendingEdits(recovery.userId, changes) ?? recovery.marker;
+  } else if (recovery.marker) {
+    clearPendingEdits(recovery.userId, recovery.marker);
+    recovery.marker = null;
+  }
+}
 
 // 오늘 날짜("YYYY-MM-DD"). 날짜가 실제로 바뀔 때만 새 문자열을 돌려주므로 리렌더는 하루 한 번뿐이다.
 // 규칙 발효일과 13주 창 경계가 모두 오늘 기준이라, 탭을 열어둔 채 자정을 넘겨도 갱신돼야 한다.
@@ -50,8 +86,11 @@ function useToday() {
 // 반드시 **한 곳**에서 모든 병합 대상 키를 적용한다. 하나라도 빠뜨리면, 로컬 상태가 서버에 쓴
 // merged 와 어긋난 채 남고 다음 자동 업로드가 그 어긋난 값을 '올바른 버전'으로 덮어써
 // 다른 기기의 데이터를 지운다(원장은 거래 소실, my_items 는 아이템 소실).
-// calc 는 이 탭이 이기므로(local wins) 반영할 것이 없다.
-export function applyMergedSnapshot(merged, { setLedger, setMyItems }) {
+export function applyMergedSnapshot(merged, { setLedger, setMyItems, setCalcState }) {
+  if (setCalcState) {
+    const { charge: charges, items, ...settings } = merged.calc;
+    setCalcState({ settings, charges, items });
+  }
   setLedger(normalizeLedger(merged.ledger));
   setMyItems(normalizeMyItems(merged.my_items));
 }
@@ -103,9 +142,31 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
   // 다른 탭이 백업을 복원했다. 이 탭의 메모리는 복원 전 값이라 무엇이든 저장/업로드하면 복원본을 덮는다.
   const [otherTabRestore, setOtherTabRestore] = useState(false);
   const conflictResolveRef = useRef(null);                    // 대기 중 프로미스 resolver(cleanup에서 정리)
+  const askConflict = useCallback((fields) => new Promise((resolve) => {
+    conflictResolveRef.current = resolve;
+    setConflictPrompt({
+      fields,
+      onChoose: (v) => {
+        if (conflictResolveRef.current !== resolve) return;
+        conflictResolveRef.current = null;
+        setConflictPrompt(null);
+        resolve(v);
+      },
+    });
+  }), []);
+  const reconcile = useCallback(async (local, remote, base) => {
+    const conflicts = [];
+    const now = Date.now();
+    const merged = mergeForUpload(local, remote, now, { base, conflicts });
+    if (!conflicts.length) return merged;
+    const preferCloud = await askConflict(conflicts);
+    if (preferCloud === null) return null;
+    return preferCloud ? mergeForUpload(local, remote, now, { base, preferCloud }) : merged;
+  }, [askConflict]);
 
   // 아이템은 더 이상 '새 게스트에게 심어 주는' 대상이 아니다(카탈로그가 화면에서 합쳐진다) → calc 만 본다.
   const freshRef = useRef({ calc: !hasStoredCalc() });
+  const initialSettingsRef = useRef(settings);
   const configAppliedRef = useRef(false);
   const forceAppliedForRef = useRef(undefined);
   const migratedForRef = useRef(undefined);
@@ -114,7 +175,7 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
   const dirtyRef = useRef(false);
   const dataRef = useRef(null);
   const pendingCloudSyncMarkRef = useRef(null);
-  const pendingRestoreClearRef = useRef(null); // 복원 마커를 지울 uid — 그 계정 업로드가 성공한 뒤에만 지운다
+  const pendingRestoreClearRef = useRef(null); // 해당 계정의 동일 복원본 업로드가 성공한 뒤에만 지운다
   const liveUserIdRef = useRef(null);
   const syncedUserRef = useRef(null);
   const dirtyForFlushRef = useRef(false);
@@ -124,13 +185,16 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
   const retryTimer = useRef(null);
   const retryAtRef = useRef(0);   // 연속 업로드 실패 횟수(백오프 단계)
   const runUploadRef = useRef(null);
-  // 내가 마지막으로 본 서버 행 버전(updated_at). 조건부 쓰기의 기준. null = 행이 없다고 알고 있음.
+  // 버전과 해당 시점의 서버 데이터를 함께 보관한다. 편집 중인 화면과 분리해야 변경을 비교할 수 있다.
   const lastSeenRef = useRef(null);
+  const recoveryRef = useRef(null);
 
   const userId = session?.user?.id ?? null;
   // 최신 스냅샷·현재 userId를 렌더 본문에서 ref에 반영(의도적). async 콜백(디바운스 업로드·가드)만 읽으므로
   // '항상 최신값'이 필요하고, 파생값 재기록이라 StrictMode 이중 렌더에도 idempotent.
-  dataRef.current = { calc: serializeCalcState(settings, charges, items), my_items: myItems, ledger };
+  dataRef.current = useMemo(() => ({
+    calc: serializeCalcState(settings, charges, items), my_items: myItems, ledger,
+  }), [settings, charges, items, myItems, ledger]);
   liveUserIdRef.current = userId;
   cloudReadyRef.current = cloudReady;
   // 이펙트 가드만으로는 부족하다: **이미 시작된 업로드**는 suspended 로 바뀌어도 계속 돌며
@@ -173,7 +237,9 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
     prevUserIdRef.current = userId;
     if (!prev || userId) return; // 로그인 상태 → 게스트로의 전이일 때만
     clearAccountData();          // 다른 탭에서 로그아웃한 경우(이 탭은 signOut 을 부르지 않았다)까지 — idempotent
-    setCalcState(parseCalcState(null));
+    const defaults = parseCalcState(null);
+    initialSettingsRef.current = defaults.settings;
+    setCalcState(defaults);
     setMyItems(normalizeMyItems(null));
     setLedger(emptyLedger());
     // 이 기기는 이제 '저장 이력 없는 새 게스트'다 → app_config 기본값/force 를 다시 받게 재무장한다.
@@ -211,7 +277,15 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
     if (!freshRef.current.calc) return;
     configAppliedRef.current = true;
     const patch = configRatePatch(appConfig);
-    if (Object.keys(patch).length) setCalcState((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
+    // 공용 설정이 도착하기 전에 직접 고친 시세는 유지한다. force 적용은 별도 처리한다.
+    const initial = initialSettingsRef.current;
+    if (Object.keys(patch).length) setCalcState((s) => {
+      const next = { ...s.settings };
+      for (const key of Object.keys(patch)) {
+        if (s.settings[key] === initial[key]) next[key] = patch[key];
+      }
+      return { ...s, settings: next };
+    });
   }, [appConfig, authResolved, userId, halted]);
 
   // 강제 반영(force): force 배열의 키를 모든 유저에게 덮어씀. 컨텍스트별 '데이터 정착 후' 1회.
@@ -272,20 +346,31 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
     // 디바운스 이펙트가 cloudReady=true 로 재무장해 '이전 유저의 dataRef' 를 새 유저 행에 올릴 수 있다
     // (liveUserIdRef 가드는 이미 새 uid 이므로 이 경우를 잡지 못한다).
     setCloudReady(false);
-    lastSeenRef.current = null; // 새 컨텍스트 → 이 계정 행의 버전을 아직 모른다(첫 쓰기는 INSERT 시도)
+    lastSeenRef.current = null;
+    recoveryRef.current = null;
+    dirtyForFlushRef.current = false;
+    retryAtRef.current = 0;
     if (!userId) {
       pendingCloudSyncMarkRef.current = null;
       pendingRestoreClearRef.current = null; // 게스트에겐 올릴 곳이 없다 → 마커는 그대로 두고 다음 로그인을 기다린다
       return;
     }
     let cancelled = false;
-    (async () => {
+    let retry = null;
+    let failures = 0;
+    const startingData = dataRef.current;
+    const startingRestore = readRestoreRecord();
+    const saved = readPendingEdits(userId);
+    const startingBase = saved ? applyPendingBase(startingData, saved.changes) : startingData;
+    recoveryRef.current = { userId, startingData, startingBase, marker: saved?.id };
+    const load = async () => {
+      clearTimeout(retry);
+      retry = null;
       try {
         setSyncState("syncing");
         const cloud = await fetchUserData(userId);
         if (cancelled) return;
-        // 조건부 쓰기의 기준 버전. 행이 없으면 null → 첫 업로드는 INSERT.
-        lastSeenRef.current = cloud?.updated_at ?? null;
+        lastSeenRef.current = cloud;
         const firstLogin = !isCloudSynced(userId);
         pendingCloudSyncMarkRef.current = firstLogin ? userId : null;
         // 로컬 데이터의 소유자가 다른 계정이면 병합하지 않는다. 공용 브라우저에서 A 로그아웃 → B 로그인 시
@@ -293,7 +378,19 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
         // 소유자 없음(=진짜 게스트) 또는 같은 계정일 때만 로컬을 병합 대상으로 삼는다.
         const owner = getDataOwner();
         const localUsable = !owner || owner === userId;
-        const local = localUsable ? localSnapshot() : EMPTY_SNAPSHOT;
+        // 다른 탭이 방금 쓴 거래와 용량 부족으로 메모리에만 남은 거래를 모두 반영한다.
+        let local = EMPTY_SNAPSHOT;
+        if (localUsable) {
+          const disk = localSnapshot();
+          // 쓰기에 실패한 키의 오래된 저장본을 다른 탭의 최신 편집으로 해석하지 않는다.
+          const { quotaKeys } = getStorageIssues();
+          const diskBase = {
+            calc: quotaKeys.includes(KEY) ? disk.calc : startingData.calc,
+            my_items: quotaKeys.includes(ITEMS_KEY) ? disk.my_items : startingData.my_items,
+            ledger: quotaKeys.includes(LKEY) ? disk.ledger : startingData.ledger,
+          };
+          local = mergeForUpload(dataRef.current, disk, Date.now(), { base: diskBase });
+        }
         // 거래 없이 설정/아이템만 바꾼 게스트도 보호: 사용자 직접 편집 여부를 병합 판정에 전달(P1-4).
         // tombstone 만료 기준은 서버 updated_at, 미래 clamp 상한은 max(서버, 내 시계).
         // 둘을 겸용하면 오래 접속하지 않은 유저의 새 표식이 과거로 되감겨 조기 만료된다.
@@ -302,31 +399,44 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
         // 소유자가 다른 계정이면 켜지 않는다(그때 local 은 EMPTY_SNAPSHOT 이라 '복원본'이라 부를 것이 없다).
         // 실질적인 방어는 mergeSnapshots 쪽의 "로컬 calc 가 비면 클라우드를 쓴다" 이고 — 빈 {} 로 남의
         // 클라우드 설정을 날리는 것을 그쪽이 막는다 — 여기 조건은 의도를 드러내는 두 번째 줄이다.
-        const restorePending = localUsable ? getRestorePending() : null;
-        const { snapshot, conflict } = mergeSnapshots(local, cloud, {
+        const restorePending = localUsable ? startingRestore : null;
+        const options = {
           localTouched: localUsable && isUserTouched(),
           now: clock.now,
           ceiling: clock.ceiling,
-          localWinsCalc: !!restorePending?.calc,
-          localWinsItems: !!restorePending?.my_items,
-        });
+          localWinsCalc: !!restorePending?.scope.calc,
+          localWinsItems: !!restorePending?.scope.my_items,
+        };
+        const { snapshot, conflict } = mergeSnapshots(local, cloud, options);
         // 마커는 **복원본이 클라우드에 올라간 뒤에** 지운다. 지금 지우면 업로드가 실패했을 때
         // 마커만 사라지고, 다음 로드에서 클라우드가 다시 이겨 복원본을 잃는다.
-        pendingRestoreClearRef.current = restorePending ? userId : null;
+        pendingRestoreClearRef.current = restorePending ? { userId, token: restorePending.token } : null;
         let finalSnap = snapshot;
-        if (conflict && firstLogin) {
+        const beforeChoice = dataRef.current;
+        // 첫 업로드가 실패해도 이 계정의 미전송 기준이 있으면 이미 첫 병합을 거친 데이터다.
+        if (conflict && firstLogin && !saved) {
           // 네이티브 confirm 대신 App이 렌더하는 테마 모달로 선택을 받는다(테스트 가능·UI 일관성).
           // 이펙트는 사용자가 고를 때까지 프로미스로 대기. cleanup(계정 전환/언마운트) 시 안전하게 정리.
-          const useCloud = await new Promise((resolve) => {
-            conflictResolveRef.current = resolve;
-            setConflictPrompt({
-              onChoose: (v) => { conflictResolveRef.current = null; setConflictPrompt(null); resolve(v); },
-            });
-          });
+          const useCloud = await askConflict();
           if (cancelled) return;
-          if (!useCloud) finalSnap = { ...snapshot, calc: local.calc, my_items: local.my_items };
+          if (!useCloud) finalSnap = mergeSnapshots(local, cloud, {
+            ...options, localWinsCalc: true, localWinsItems: true,
+          }).snapshot;
+        } else if (localUsable && cloud && (!firstLogin || saved)) {
+          // 최초 조회/재시도를 기다리며 편집한 필드도 업로드 때와 같은 규칙으로 비교한다.
+          finalSnap = await reconcile(local, { ...snapshot, updated_at: cloud.updated_at }, startingBase);
         }
-        if (cancelled) return;
+        if (cancelled || !finalSnap) return;
+        // 최초 조회나 선택창을 기다리는 중 다른 탭이 복원했지만 아직 storage 이벤트가 오지 않은 경우.
+        const currentRestore = readRestoreRecord();
+        if (currentRestore && currentRestore.token !== startingRestore?.token) {
+          lockAccountWrites();
+          setOtherTabRestore(true);
+          return;
+        }
+        if (localUsable) finalSnap = includeLaterEdits(finalSnap, beforeChoice, dataRef.current);
+        // 다른 계정의 복원본은 채택하지 않는다. 조회 시작 때와 같은 표시만 걷어 새 계정의 저장을 허용한다.
+        else if (currentRestore && currentRestore.token === startingRestore?.token) clearRestorePending();
         const c = parseCalcState(finalSnap.calc);
         setCalcState({ settings: c.settings, charges: c.charges, items: c.items });
         setMyItems(normalizeMyItems(finalSnap.my_items));
@@ -336,27 +446,35 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
         syncedUserRef.current = userId; // 이 유저 데이터 로드 완료 → force 정착 신호
         setCloudReady(true);
       } catch (e) {
+        if (cancelled) return;
         console.error("[cloud] 초기 동기화 실패", e);
-        if (!cancelled) setSyncState("error");
+        setSyncState("error");
+        retry = setTimeout(load, Math.min(2000 * 2 ** failures++, 60000));
       }
-    })();
+    };
+    const reconnect = () => { if (retry !== null) load(); };
+    window.addEventListener("online", reconnect);
+    load();
     return () => {
       cancelled = true;
-      // 충돌 모달이 떠 있는 채로 계정 전환/언마운트되면 대기 프로미스를 해소(기본=클라우드)해 async 누수 방지.
+      syncedUserRef.current = null;
+      clearTimeout(retry);
+      window.removeEventListener("online", reconnect);
+      // 사용자가 고르기 전에 계정이 바뀌거나 화면이 닫히면 병합 요청을 취소한다.
       if (conflictResolveRef.current) {
         const r = conflictResolveRef.current;
         conflictResolveRef.current = null;
         setConflictPrompt(null);
-        r(true);
+        r(null);
       }
     };
-  }, [userId, halted]);
+  }, [userId, halted, askConflict, reconcile]);
 
   // ===== 업로드 실패 재시도(지수 백오프) =====
   // 오프라인·일시 장애로 실패한 업로드를 다시 시도한다. 성공하면 retryAtRef 를 0으로 되돌린다.
   // runUpload 를 ref 로 참조해 두 useCallback 의 순환 의존을 피한다(둘 다 deps [] 로 안정).
   const scheduleRetry = useCallback((uid) => {
-    const n = Math.min(retryAtRef.current + 1, 5);
+    const n = Math.min(retryAtRef.current + 1, 6);
     retryAtRef.current = n;
     const delay = Math.min(2000 * 2 ** (n - 1), 60000); // 2s,4s,8s,16s,32s → 이후 60s 고정
     clearTimeout(retryTimer.current);
@@ -381,6 +499,8 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
     setSyncState("syncing");
     let aborted = false;
     // 플래그는 이 요청 하나에만 걸고 곧바로 되돌린다(다른 요청이 상한에 걸리지 않게).
+    const canWrite = () => liveUserIdRef.current === uid && syncedUserRef.current === uid
+      && !suspendedRef.current && restoreAllowsWrite(uid, pendingRestoreClearRef.current);
     const write = async (body, expected) => {
       if (flush) setKeepalive(keepaliveForBody(flush, body));
       try { return await writeUserData(uid, body, expected); }
@@ -389,42 +509,46 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
     try {
       do {
         dirtyRef.current = false;
-        if (liveUserIdRef.current !== uid) { aborted = true; break; } // 계정 전환 → 옛 행에 쓰지 않고 중단
-        if (suspendedRef.current) { aborted = true; break; }          // 복원 대기 → 옛 메모리를 쓰지 않고 중단
-        // 복원 마커가 있는데 **이 탭이 그 복원의 주인이 아니다** = 다른 탭이 방금 복원했다.
-        // storage 이벤트로 멈추기 전의 짧은 창에서도 이 탭의 옛 calc 가 올라가면 안 된다
-        // (mergeForUpload 는 '이 탭의 calc'를 우선하므로 서버의 복원본을 그대로 덮는다).
-        if (isRestorePending() && pendingRestoreClearRef.current !== uid) { aborted = true; break; }
-        const payload = dataRef.current;
+        if (!canWrite()) { aborted = true; break; }
+        let payload = dataRef.current;
         // 이 payload 에 담긴 변경은 지금 업로드된다 → 여기서 플러시 부채를 턴다.
         // (루프가 끝난 뒤에 털면, await 중 들어온 편집까지 '플러시됨'으로 오인해 탭 종료 시 유실된다.)
         dirtyForFlushRef.current = false;
 
         // 조건부 쓰기: 내가 마지막으로 본 버전일 때만 성립. 그 사이 다른 탭/기기가 썼으면 conflict.
-        let res = await write(payload, lastSeenRef.current);
+        let res = await write(payload, lastSeenRef.current?.updated_at ?? null);
         for (let tries = 0; res.conflict && tries < 5; tries++) {
-          if (liveUserIdRef.current !== uid) { aborted = true; break; }
-          if (suspendedRef.current) { aborted = true; break; }
-          // 서버 최신본을 읽어 병합한다. 거래는 합집합 + tombstone 차감,
-          // 설정/아이템은 이 탭의 값이 이긴다(방금 편집한 것).
+          if (!canWrite()) { aborted = true; break; }
+          // 마지막으로 읽은 버전과 양쪽 변경을 비교한다. 같은 필드를 다르게 수정했을 때만 묻는다.
           const cloud = await fetchUserData(uid);
-          // await 를 건넜다 → 그 사이 복원이 일어났을 수 있다. 병합·쓰기 전에 다시 확인한다.
-          if (liveUserIdRef.current !== uid) { aborted = true; break; }
-          if (suspendedRef.current) { aborted = true; break; }
-          lastSeenRef.current = cloud?.updated_at ?? null;
-          const merged = mergeForUpload(dataRef.current, cloud);
-          // 병합 결과를 반드시 화면(상태)에도 반영한다(applyMergedSnapshot 주석 참고).
-          // 항목 '개수'만 비교해 건너뛰면 안 된다 — 한 건이 지워지고 한 건이 추가된 경우 개수가 같다.
-          applyMergedSnapshot(merged, { setLedger, setMyItems });
-          res = await write(merged, lastSeenRef.current);
+          if (!canWrite()) { aborted = true; break; }
+          const beforeChoice = dataRef.current;
+          payload = await reconcile(beforeChoice, cloud, lastSeenRef.current);
+          if (!payload || !canWrite()) { aborted = true; break; }
+          payload = includeLaterEdits(payload, beforeChoice, dataRef.current);
+          // 응답이 React 렌더보다 빠를 수도 있다. 다음 충돌은 방금 병합한 값에서 이어간다.
+          lastSeenRef.current = cloud;
+          dataRef.current = payload;
+          applyMergedSnapshot(payload, { setCalcState, setLedger, setMyItems });
+          res = await write(payload, cloud?.updated_at ?? null);
         }
         if (aborted) break;
         if (res.conflict) throw new Error("write-conflict"); // 5회 재시도에도 실패 → 백오프로 넘긴다
         // 쓰기 도중 계정이 바뀌었으면 새 계정의 버전을 옛 행의 값으로 덮지 않는다.
-        if (liveUserIdRef.current === uid) lastSeenRef.current = res.updatedAt;
+        if (!canWrite()) { aborted = true; break; }
+        lastSeenRef.current = { ...payload, updated_at: res.updatedAt };
+        // 요청을 보내고 다시 편집했다면 방금 저장된 값이 다음 편집의 기준이다.
+        if (payload !== dataRef.current) {
+          rememberEdits(recoveryRef.current, payload, dataRef.current);
+        }
       } while (dirtyRef.current);
       // 실제로 이 uid 업로드가 완료된 경우에만 성공 처리 — 중단(계정 전환)된 업로드를 성공으로 오인하지 않는다.
       if (!aborted) {
+        const recovery = recoveryRef.current;
+        if (recovery?.userId === uid && !dirtyForFlushRef.current) {
+          clearPendingEdits(uid, recovery.marker);
+          recovery.marker = null;
+        }
         // 성공 → 백오프 초기화 + 예약된 재시도 취소.
         // (취소하지 않으면 이미 clean 한 상태에서 타이머가 울려 불필요한 중복 업로드가 한 번 더 돈다.)
         retryAtRef.current = 0;
@@ -434,13 +558,14 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
           pendingCloudSyncMarkRef.current = null;
         }
         // 복원본이 이 계정의 클라우드에 올라갔다 → 이제 마커를 지운다(다음 로드부터는 평소 정책).
-        if (pendingRestoreClearRef.current === uid) {
+        if (pendingRestoreClearRef.current?.userId === uid && restoreAllowsWrite(uid, pendingRestoreClearRef.current)) {
           clearRestorePending();
           pendingRestoreClearRef.current = null;
         }
         setSyncState("saved");
       }
     } catch (e) {
+      if (!canWrite()) return;
       console.error("[cloud] 저장 실패", e);
       // 실패한 변경은 아직 클라우드에 없다 → 플러시 부채를 되살리고 백오프 재시도를 예약한다.
       // (이전에는 error 표시만 하고 끝나서, 사용자가 더 편집하지 않으면 변경이 영영 로컬에만 남았고
@@ -453,7 +578,7 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
       upsertingRef.current = false;
       if (liveUserIdRef.current && liveUserIdRef.current !== uid) setSyncNonce((n) => n + 1); // 새 계정 업로드 재예약
     }
-  }, [setLedger]);
+  }, [setCalcState, setLedger, setMyItems, reconcile, scheduleRetry]);
 
   // 진행 중 업로드의 프로미스를 잡아 둔다 — 로그아웃 전 플러시가 '지금 올라가는 중인 것'까지 기다려야 하므로.
   // 재진입 호출에서 **새 프로미스를 만들어 덮으면 안 된다**: 기다리는 쪽이 즉시 끝나는 껍데기를 기다리게 되어
@@ -473,21 +598,37 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
   // 반환 { ok } — false 면 아직 못 올린 변경이 남았다는 뜻이고, 호출측이 사용자 확인을 받는다.
   const flushPendingUpload = useCallback(async () => {
     const uid = liveUserIdRef.current;
-    if (!uid || !cloudReadyRef.current) return { ok: true };
+    if (!uid) return { ok: true };
+    // 첫 조회 중이거나 실패했다면 서버 사본을 확인할 수 없다. 로그아웃 전에 사용자 선택을 받는다.
+    if (!cloudReadyRef.current || syncedUserRef.current !== uid) return { ok: false };
     // 복원 대기 중이면 올릴 것이 '옛 메모리'다 — 올리지 않는다. 어차피 나갈 길은 새로고침뿐이다.
-    if (suspendedRef.current) return { ok: true };
+    if (suspendedRef.current) return { ok: false };
     clearTimeout(upsertTimer.current);
     if (upsertingRef.current) await inFlightRef.current; // 올라가는 중인 것부터 끝낸다(실패하면 부채가 되살아난다)
     // 러너의 await 중 들어온 편집이 다시 부채로 남을 수 있어 몇 번 더 확인한다(무한루프 방지 상한).
     for (let i = 0; i < 3 && dirtyForFlushRef.current; i++) await runUpload(uid);
-    return { ok: !dirtyForFlushRef.current };
+    return { ok: !dirtyForFlushRef.current && liveUserIdRef.current === uid &&
+      syncedUserRef.current === uid && !suspendedRef.current && restoreAllowsWrite(uid, pendingRestoreClearRef.current) };
   }, [runUpload]);
 
   runUploadRef.current = runUpload; // 파생값 재기록 → StrictMode 이중 렌더에도 idempotent
 
+  // 새로고침이 디바운스나 재시도보다 빠를 수 있다. 기존 행/설정의 변경 전 값만 남긴다.
+  // 첫 조회 중에는 시작 시점의 기준을 계속 사용하고, 조회 후에는 마지막 서버 응답을 기준으로 삼는다.
+  useEffect(() => {
+    const recovery = recoveryRef.current;
+    if (halted || !userId || recovery?.userId !== userId || getDataOwner() !== userId) return;
+    const ready = syncedUserRef.current === userId;
+    const current = dataRef.current;
+    if (!ready && current === recovery.startingData) return;
+    const base = ready ? lastSeenRef.current : recovery.startingBase;
+    if (!restoreAllowsWrite(userId, pendingRestoreClearRef.current)) return;
+    rememberEdits(recovery, base, current);
+  }, [settings, charges, items, myItems, ledger, userId, cloudReady, halted]);
+
   // 데이터 변경 → 디바운스 후 업로드.
   useEffect(() => {
-    if (halted || !userId || !cloudReady) return; // 복원 대기: 복원본이 아닌 옛 메모리를 클라우드에 올리면 안 된다
+    if (halted || !userId || !cloudReady || syncedUserRef.current !== userId) return;
     dirtyForFlushRef.current = true; // 대기 중 미반영 변경(탭 숨김 시 즉시 플러시 대상)
     // 업로드가 in-flight 라면 러너의 do-while 이 이 변경을 소비하게 표시한다.
     // (이전에는 재진입 runUpload 호출에서만 세워져, await 중 들어온 편집을 재시도 루프가 보지 못했다.)
@@ -504,7 +645,7 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
   useEffect(() => {
     if (halted || !userId) return;
     const onOnline = () => {
-      if (dirtyForFlushRef.current && liveUserIdRef.current === userId) {
+      if (cloudReadyRef.current && dirtyForFlushRef.current && liveUserIdRef.current === userId) {
         retryAtRef.current = 0;
         runUpload(userId);
       }
@@ -540,8 +681,8 @@ export function useCloudSync({ settings, charges, items, myItems, ledger, setCal
 
   // 카탈로그(운영자 소유 기본 아이템). app_config 에서 바로 읽어 화면에서 my_items 와 합친다 —
   // 유저 데이터로 복사하지 않으므로 운영자가 고쳐도 유저가 추가한 아이템이 사라지지 않는다.
-  // fetch 실패/오프라인이면 constants 폴백(validCatalog 안에서 처리).
-  const catalog = useMemo(() => validCatalog(appConfig?.defaultItems), [appConfig]);
+  // fetch 실패/오프라인이면 constants 폴백(displayCatalog 안에서 처리).
+  const catalog = useMemo(() => displayCatalog(appConfig?.defaultItems, appConfig?.catalogVersion), [appConfig]);
 
   return { session, syncState, chargeOptions, catalog, conflictPrompt, rules, ruleHistory, flushPendingUpload, restoreFromOtherTab: otherTabRestore };
 }

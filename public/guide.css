@@ -1,0 +1,93 @@
+:root {
+  color-scheme: light dark;
+  --page: #f4efe4;
+  --card: #fbf8f1;
+  --ink: #2c2a24;
+  --muted: #625947;
+  --line: #dcd3bf;
+  --accent: #964806;
+  --fill: #e87812;
+  --on-fill: #281700;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0a0b0e;
+    --card: #12151b;
+    --ink: #e8ecf1;
+    --muted: #abb5c4;
+    --line: #313a47;
+    --accent: #2fd4c4;
+    --fill: #2fd4c4;
+    --on-fill: #04121b;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 1050px;
+  padding: 0 clamp(16px, 4vw, 40px) 36px;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.65 "Noto Sans KR", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+h1, h2, p, ol, figure, dl, dd { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+header, .brand, .legend, dl div, nav { display: flex; align-items: center; gap: 10px; }
+header, .legend, dl div { justify-content: space-between; }
+header { border-bottom: 1px solid var(--line); padding: 16px 0; }
+header a { text-decoration: none; font-weight: 750; }
+.brand { color: inherit; line-height: 1.4; }
+.action { background: var(--fill); color: var(--on-fill); padding: 9px 16px; border-radius: 8px; font-size: .9rem; white-space: nowrap; }
+.action:hover { filter: brightness(1.08); }
+h1 { margin: 32px 0 4px; font-size: clamp(1.8rem, 4vw, 2.4rem); letter-spacing: -.045em; }
+h2, figcaption { font-size: 1.25rem; line-height: 1.4; font-weight: 800; letter-spacing: -.035em; }
+p { color: var(--muted); }
+p b, p strong { color: var(--ink); }
+.start { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(24px, 5vw, 60px); margin-top: 28px; }
+.steps { padding-block: 16px; }
+ol { padding-left: 1.65em; }
+li { margin-top: 21px; padding-left: 6px; }
+li::marker { font-weight: 800; color: var(--accent); }
+li p, figure p { margin-top: 5px; font-size: .93rem; }
+figure { padding: clamp(18px, 3vw, 28px); background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+figcaption b, .legend span:first-child { color: var(--accent); }
+.bar { display: grid; grid-template-columns: 8fr 8fr 8fr 1fr; gap: 3px; margin: 20px 0 5px; overflow: hidden; border-radius: 7px; }
+.bar span { text-align: center; font-size: .92rem; font-weight: 750; padding: 8px 0; background: var(--fill); color: var(--on-fill); }
+.bar i { background: repeating-linear-gradient(135deg,var(--line) 0 3px,transparent 3px 6px); }
+.legend { font-size: .85rem; font-weight: 700; margin-bottom: 13px; }
+.receipt { font-size: .91rem; margin-top: 15px; padding-top: 10px; border-top: 1px dashed var(--line); }
+dl div { padding: 3px 0; }
+dd { white-space: nowrap; font-weight: 700; }
+.receipt div:last-child { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 9px; font-weight: 700; }
+.fine { font-size: .84rem; }
+.questions { margin-top: 36px; }
+.questions h2 { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+details { border-bottom: 1px solid var(--line); }
+summary { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 2px; cursor: pointer; font-weight: 650; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "+"; color: var(--accent); font-size: 1.3rem; line-height: 1; }
+details[open] summary::after { content: "−"; }
+summary:hover, details[open] summary { color: var(--accent); }
+details p { max-width: 72ch; margin-bottom: 10px; font-size: .96rem; }
+details p:last-child { margin-bottom: 20px; }
+.tiers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; max-width: 510px; margin-bottom: 14px; font-size: .93rem; }
+footer { margin-top: 32px; font-size: .82rem; }
+nav { flex-wrap: wrap; gap: 18px; margin-bottom: 10px; }
+@media (max-width: 760px) {
+  .start { grid-template-columns: 1fr; gap: 18px; margin-top: 22px; }
+  .steps { padding: 0; }
+  li { margin-top: 12px; }
+  h1 { margin-top: 18px; }
+  .questions { margin-top: 26px; }
+}
+@media (max-width: 440px) {
+  body { font-size: 15px; }
+  .brand { font-size: .86rem; gap: 6px; }
+  .action { padding: 10px; font-size: .8rem; }
+  .tiers { grid-template-columns: 1fr; }
+  .legend, .receipt { font-size: .8rem; }
+}

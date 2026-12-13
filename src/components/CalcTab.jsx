@@ -1,10 +1,13 @@
-import { useState, useMemo } from "react";
-import { TIERS, CHARGE_METHODS, MVP_GRADES, SPLITS, DEFAULT_SETTINGS, ITEM_CATS, itemCat, isAllowedIconUrl } from "../lib/constants.js";
-import { won, pct, eok, ml, mlN, uid } from "../lib/util.js";
-import { hasFeeBenefit } from "../lib/calc.js";
-import { NumInput, CSelect, KpiBox, CostLabel, PlLabel, MilUse, IconView, ProgressRing } from "./ui.jsx";
-import { IconSliders } from "./ui/icons.jsx";
+import { useState, useMemo, useRef } from "react";
+import { TIERS, CHARGE_METHODS, normalizeCharge, MVP_GRADES, SPLITS, DEFAULT_CHARGES, DEFAULT_SETTINGS, ITEM_CATS, itemCat, isAllowedIconUrl } from "../lib/constants.js";
+import { won, pct, eok, uid, mmdd } from "../lib/util.js";
+import { hasFeeBenefit, convertMarketQuote } from "../lib/calc.js";
+import { NumInput, CSelect, CostLabel, PlLabel, IconView } from "./ui.jsx";
+import { IconTarget, IconBanknote, IconCoins, IconTag } from "./ui/icons.jsx";
 import { composeItems } from "../lib/items.js";
+import { InstallmentInputs, InstallmentSummary } from "./InstallmentPlan.jsx";
+import ChargeMethods from "./ChargeMethods.jsx";
+import CreditShop from "./CreditShop.jsx";
 import ItemEditModal from "./ItemEditModal.jsx";
 
 const tierOptionsOf = (tiers) =>
@@ -13,54 +16,56 @@ const gradeOptions = MVP_GRADES.map((g, i) => ({ value: i, label: g }));
 const splitOptions = SPLITS.map((s, i) => ({ value: i, label: s.label }));
 const catOptions = ITEM_CATS.map((c) => ({ value: c.id, label: c.label }));
 
-export default function CalcTab({ settings, setSettings, charges, setCharges, items, setItems, myItems, setMyItems, onRemoveMyItem, onAddMyItems, catalog = [], onOverrideCatalogItem, onHideCatalogItem, onRevertToCatalog, chargeMethods = CHARGE_METHODS, calc, tiers = TIERS, ledgerCum = 0, hasLedger = false }) {
-  const [preset, setPreset] = useState("0");
+function PriceRow({ name, icon, per, calc, split, children, remove, missing }) {
+  const ready = Number.isFinite(per);
+  const best = ready && calc.remain > 0 && Math.abs(per - calc.optPer10k) < 0.000001;
+  const price = (n) => n < 0 ? <span className="good">{won(-n)} 이득</span> : won(n);
+  return (
+    <div className={"price-row" + (best ? " lowest" : "")}>
+      <div className="method-name">{icon}{name}{best && <strong>최저</strong>}{remove}</div>
+      <div className="price-input">{children}</div>
+      {ready ? <>
+        <div className="price-number"><small>1만 캐시당</small>{price(per)}</div>
+        <div className="price-number total"><small>{split ? "이번 회차" : "목표까지"}</small>{price(per * calc.remain / 10000)}</div>
+      </> : <div className="price-missing">{missing}</div>}
+    </div>
+  );
+}
+
+export default function CalcTab({ settings, setSettings, charges: savedCharges, setCharges, items, setItems, myItems, setMyItems, onRemoveMyItem, onAddMyItems, catalog = [], onOverrideCatalogItem, onHideCatalogItem, onRevertToCatalog, chargeMethods = CHARGE_METHODS, calc, splitPlan, tiers = TIERS, ledgerCum = 0, hasLedger = false }) {
   const [editorOpen, setEditorOpen] = useState(false);
   const [cat, setCat] = useState("all"); // 자주 쓰는 아이템 카테고리 필터("all" = 전체)
   const [editing, setEditing] = useState(null); // 수정 모달을 띄운 카탈로그 아이템
   // 등급 기준은 app_config(rules.tiers)에서 올 수 있다 → 목록 길이가 바뀌어도 인덱스가 깨지지 않게 방어.
   const tierOptions = useMemo(() => tierOptionsOf(tiers), [tiers]);
-  // 충전 방식 프리셋 옵션 — DB 설정 목록(chargeMethods) 기반. DB에 malformed/null 원소가 섞여도
-  // 안전하도록 name 있는 원소만 사용(옵션·addPreset이 같은 목록을 써 인덱스 정합 유지). 기본은 constants.
-  const validCharges = (chargeMethods || []).filter((m) => m && typeof m.name === "string");
-  const presetOptions = validCharges.map((m, i) => ({ value: i, label: m.name + (m.rate ? ` (${m.rate}%)` : "") }));
-
-  const c = calc;
+  const charges = savedCharges.filter(Boolean).map(normalizeCharge);
+  const hasCard = charges.some(r => r && !r.disabled && r.benefit === "points");
+  const [active, select] = useState(0);
+  const selected = splitPlan ? Math.min(active, splitPlan.rows.length - 1) : 0;
+  const row = splitPlan?.rows[selected];
+  const c = row?.calc ?? calc;
+  const cycle = row ? (selected + 1) + "회차 · " + mmdd(row.date) : "";
   // 조건을 여기서 다시 쓰지 않는다 — 화면 설명과 실제 계산이 갈라지지 않게 calc.js 의 판정을 그대로 쓴다.
   const feeBenefit = hasFeeBenefit(settings.mvpGrade, settings.pcRoom);
-  const basicName = c.giftBest ? "선물식" : "메소마켓";
-
-  // ----- 히어로/방식비교 파생값 -----
-  const goalAmt = +settings.tierAmt || 0;
-  // '내 기록' 모드에서는 원장의 13주 누적이 실적이다. 그 분기를 여기서 다시 쓰지 않고 c.cur 를 읽는다 —
-  // 화면의 진행률과 실제 계산이 갈라지지 않게(hasFeeBenefit 과 같은 이유).
   const fromLedger = settings.curSource === "ledger";
-  const curAch = c.cur;
-  const rawProgPct = c.remain <= 0 ? 100 : goalAmt > 0 ? (curAch / goalAmt) * 100 : 0;
-  const progPct = Math.max(0, Math.min(100, Number.isFinite(rawProgPct) ? rawProgPct : 0));
-  const targetName = (tiers[+settings.tierSel] || {}).name || "목표";
-  const optName = c.useItem ? "경매장 되팔기" : basicName;
-  const bestBasicVal = Math.min(c.gift, c.market);
-  // 순비용은 음수(이득)일 수 있어 0을 포함한 범위로 정규화 후 0~100 클램프(바 폭 왜곡 방지)
-  const barVals = [c.gift, c.market].filter(Number.isFinite);
-  const barLo = Math.min(0, ...barVals);
-  const barSpan = Math.max(0, ...barVals) - barLo || 1;
-  const barW = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(((v - barLo) / barSpan) * 100))) : 0) + "%";
-
-  // ----- 충전 방식 -----
-  const setCharge = (i, patch) => setCharges(charges.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const delCharge = (i) => setCharges(charges.filter((_, j) => j !== i));
-  const addPreset = () => {
-    const m = validCharges[+preset];
-    if (!m) return;
-    setCharges([...charges, { name: m.name, rate: m.rate, limit: m.limit }]);
-  };
+  const tier = tiers[+settings.tierSel];
+  const goal = tier?.amt === calc.target ? tier.name : calc.target.toLocaleString() + "캐시";
+  const method = c.useItem ? c.bestName + " 판매" : c.giftBest ? "선물식" : "메소마켓";
+  const unitCost = 10000 * (1 - c.effD);
 
   // ----- 계산기 아이템 -----
   const setItem = (i, patch) => setItems(items.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const delItem = (i) => setItems(items.filter((_, j) => j !== i));
-  const addItem = (data) =>
+  const catalogPanel = useRef(null);
+  const addItem = (data) => {
     setItems([...items, data || { name: "", cash: "", sell: "", mAllowed: true, mil: false }]);
+    catalogPanel.current.open = false;
+    requestAnimationFrame(() => {
+      const row = catalogPanel.current?.previousElementSibling;
+      const inputs = row?.querySelectorAll("input");
+      if (inputs?.length) inputs[data ? inputs.length - 1 : 0].focus();
+    });
+  };
 
   // ----- 자주 쓰는 아이템 -----
   // 화면 목록 = 카탈로그(운영자) + 내 아이템(유저). 같은 이름이면 내 것이 카탈로그를 가린다.
@@ -99,81 +104,69 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
   };
 
   const resetAll = () => {
-    // '시세/조건 초기화'는 시세·마일리지·환경만 되돌린다. 목표와 실적(그 실적을 어디서 읽는지 포함)은 사용자 데이터다.
-    setSettings({ ...DEFAULT_SETTINGS, tierSel: settings.tierSel, tierAmt: settings.tierAmt, curAchieved: settings.curAchieved, curSource: settings.curSource, months: settings.months });
-    setCharges([{ name: "정가 (할인 없음)", rate: 0, limit: 0 }]);
-  };
-
-  const optDisp = c.useItem ? (
-    <>
-      <span className="mlabel">경매장 판매</span>
-      <span className="mname">{c.bestName}</span>
-    </>
-  ) : (
-    <span className="mname">{basicName}</span>
-  );
-
-  const installRows = (totalCost) => {
-    if (!(c.remain > 0 && c.installments > 1)) return null;
-    return (
-      <div className="mplan">
-        <table>
-          <thead><tr><th>회차</th><th>회당 실적</th><th>회당 실비용</th></tr></thead>
-          <tbody>
-            {Array.from({ length: c.installments }, (_, k) => (
-              <tr key={k}>
-                <td>{k + 1}회차</td>
-                <td className="num">{won(c.remain / c.installments)}</td>
-                <td className="num"><CostLabel n={totalCost / c.installments} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
+    // '시세/조건 초기화'는 시세·환경만 되돌린다. 목표와 실적(그 실적을 어디서 읽는지 포함)은 사용자 데이터다.
+    setSettings({
+      ...DEFAULT_SETTINGS, tierSel: settings.tierSel, tierAmt: settings.tierAmt,
+      curAchieved: settings.curAchieved, curSource: settings.curSource, months: settings.months,
+      splitAmounts: settings.splitAmounts, creditBalance: settings.creditBalance, creditCash: settings.creditCash,
+    });
+    setCharges(DEFAULT_CHARGES.map(r => ({ ...r, _k: uid() })));
   };
 
   return (
-    <div>
-      <div className="navpills">
-        <a href="#hero">요약</a><a href="#sec1">방식 비교</a><a href="#sec2">총비용</a>
-        <a href="#sec3">경매장</a><a href="#sec4">통합 최적</a><a href="#sec5">마일리지</a><a href="#sec6">최적 플랜</a>
+    <div className="budget" id="sec1">
+      <div className="card budget-summary" aria-live="polite">
+        <div className="budget-answer">
+          {c.remain > 0 ? <>
+            <div><h2>{row ? cycle + " · " + row.amount.toLocaleString() + " 캐시" : goal + "까지 가장 저렴한 방법"}</h2><strong>{method}</strong></div>
+            <div><span>{row ? "이번 회차 실비용" : "예상 실비용"}</span><strong><CostLabel n={c.optTotal} /></strong></div>
+          </> : <h2>{row ? cycle + " · 충전 예정 없음" : c.target ? goal + " 목표를 달성했어요" : "목표 금액을 입력하세요"}</h2>}
+        </div>
+        {c.remain > 0 && <div className="cs-recovery">
+          <span>구매 적립 <b>{Math.floor(c.creditTotal).toLocaleString()} 크레딧</b></span>
+          {c.creditRecovery > 0
+            ? <span>판매 전 {won(c.beforeCredit)} − 회수 <b>{won(c.creditRecovery)}</b></span>
+            : <span>{c.giftBest && !c.useItem ? "메포 선물은 양쪽 모두 적립 제외" : settings.includeCredit === false ? "크레딧 판매 미반영" : "크레딧샵 판매로 차감한 금액 0원"}</span>}
+        </div>}
+        {!splitPlan && hasCard && c.remain > 0 && <div className="hint">
+          실제 결제액 <b>{won(c.alloc.realCash)}</b> · 카드 적립 예상 <b>{c.alloc.points.toLocaleString()}{c.alloc.pointUnit}</b>
+        </div>}
+        {!splitPlan && c.alloc.cardCreditTotal > 0 && <div className="hint">카드사 익월 지급 예상 {c.alloc.cardCreditTotal.toLocaleString()} 크레딧 · 이번 실비용 제외</div>}
+        {splitPlan && <InstallmentSummary charges={charges} plan={splitPlan} selected={selected} />}
       </div>
-      <div className="grid">
-        {/* ===== 사이드바: 시세 & 조건 ===== */}
-        <div className="sticky">
-          <div className="card">
-            <h2><span className="n ico"><IconSliders /></span>시세 &amp; 조건</h2>
-            <div className="subhead">거래 시세</div>
-            <label>메소 시세 (원 / 1억 메소)</label>
-            <NumInput value={settings.mesoRate} step={1} onChange={(v) => setSettings({ mesoRate: v })} />
-            <div className="hint">라운지 실거래 기준</div>
-            <label>선물식 비율 (메소 : 1메포)</label>
-            <NumInput value={settings.giftRatio} step={100} onChange={(v) => setSettings({ giftRatio: v })} />
-            <label>메소마켓 비율 (메소 / 1메포)</label>
-            <NumInput value={settings.marketRatio} step={100} onChange={(v) => setSettings({ marketRatio: v })} />
-
-            <div className="subhead">충전 방식 (여러 개)</div>
-            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-              <CSelect value={preset} onChange={setPreset} options={presetOptions} style={{ flex: 1 }} />
-              <button className="btn sm" onClick={addPreset}>+ 추가</button>
-            </div>
-            <table className="ctable">
-              <thead><tr><th>방식</th><th>할인%</th><th>월한도(원)</th><th></th></tr></thead>
-              <tbody>
-                {charges.map((r, i) => (
-                  <tr key={r._k}>
-                    <td><input value={r.name} onChange={(e) => setCharge(i, { name: e.target.value })} /></td>
-                    <td><NumInput noStepper width={58} step={0.1} value={r.rate} onChange={(v) => setCharge(i, { rate: v })} /></td>
-                    <td><NumInput noStepper width={88} step={10000} value={r.limit} onChange={(v) => setCharge(i, { limit: v })} /></td>
-                    <td><button className="del" onClick={() => delCharge(i)}>×</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="hint">할인율이 높은 것부터 한도만큼 채워 씁니다. 한도를 0으로 두면 무제한입니다.</div>
-
-            <div className="subhead">경매장 수수료 (자동)</div>
+      <aside className="card budget-controls">
+        <h2><IconTarget /> 내 목표</h2>
+        <label>목표 등급</label>
+        <CSelect value={settings.tierSel} options={tierOptions}
+          onChange={(v) => setSettings({ tierSel: v, tierAmt: tiers[+v].amt })} />
+        <div className="source-line">
+          <label>현재 실적 (최근 13주)</label>
+          <label className="source-check"><input type="checkbox" checked={fromLedger}
+            onChange={(e) => setSettings({ curSource: e.target.checked ? "ledger" : "manual" })} />내 기록 사용</label>
+        </div>
+        {fromLedger ? <div className="readnum">{hasLedger ? won(ledgerCum) : "기록 없음 · 0원"}</div> :
+          <NumInput ariaLabel="현재 실적" value={settings.curAchieved} step={10000} onChange={(v) => setSettings({ curAchieved: v })} />}
+        <div className="goal-line"><span>{row ? "마지막 회차까지 필요" : "더 필요한 실적"}</span><b>{(splitPlan?.needed ?? calc.remain).toLocaleString()} 캐시</b></div>
+        <div className="split-controls">
+          <label>충전 횟수</label>
+          <CSelect ariaLabel="충전 횟수" value={settings.months} options={splitOptions}
+            onChange={v => {
+              if (v === String(settings.months)) return;
+              select(0);
+              setSettings({ months: v, splitAmounts: null });
+            }} />
+          {splitPlan && <InstallmentInputs plan={splitPlan} selected={selected} select={select}
+            current={calc.cur} fromLedger={fromLedger} update={splitAmounts => setSettings({ splitAmounts })} />}
+        </div>
+        <label>1억 메소를 팔 때 받는 돈 (원)</label>
+        <NumInput ariaLabel="1억 메소당 현금 시세" value={settings.mesoRate} onChange={(v) => setSettings({ mesoRate: v })} />
+        <p className="budget-tip">처음 표시되는 시세는 예시예요.</p>
+        <details>
+          <summary>{row && (selected + 1) + "회차 "}충전 할인·적립 <b>{pct(c.effD * 100)}{hasCard && " · " + c.alloc.points.toLocaleString() + (c.alloc.pointUnit || "P")}</b></summary>
+          <ChargeMethods charges={charges} setCharges={setCharges} chargeMethods={chargeMethods} alloc={c.alloc} total={c.remain} />
+        </details>
+        <details>
+          <summary>경매장 수수료 <b>{c.feePct}%</b></summary>
             <label>현재 MVP 등급</label>
             <CSelect value={settings.mvpGrade} onChange={(v) => setSettings({ mvpGrade: v })} options={gradeOptions} />
             <label>이용 환경</label>
@@ -182,150 +175,47 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
               onChange={(v) => setSettings({ pcRoom: v })}
               options={[{ value: 0, label: "일반 환경 (집 등)" }, { value: 1, label: "프리미엄 PC방" }]}
             />
-            <div className="hint">적용 수수료 <b>{c.feePct}%</b> — {feeBenefit ? "MVP 브론즈+ 또는 PC방" : "기본 요율"}</div>
+            <div className="hint">적용 수수료 <b>{c.feePct}%</b> — {feeBenefit ? "MVP 실버+ 또는 PC방" : "기본 요율"}</div>
 
-            <div className="subhead">마일리지</div>
-            {/* 마일리지 결제 비율은 넥슨이 정하는 상한이라 사용자가 바꾸는 값이 아니다.
-                예전에는 입력칸이었고, 바꾸면 13주 누적 과금이 재계산되어 과거 기록과 표시 등급이 흔들렸다. */}
-            <div className="hint" style={{ marginTop: 8 }}>
-              마일리지 결제 비율 <b>{Math.round((c.mileageR || 0) * 100)}%</b> — 게임 규칙(고정)
-            </div>
-            <label>월 사용 가능 마일리지</label>
-            <NumInput value={settings.milAvail} step={1000} onChange={(v) => setSettings({ milAvail: v })} />
-            <label>월 적립 한도 (참고)</label>
-            <NumInput value={settings.milCap} step={1000} onChange={(v) => setSettings({ milCap: v })} />
-            <div className="row-actions"><button className="btn ghost" onClick={resetAll}>시세/조건 초기화</button></div>
-          </div>
-        </div>
-
-        {/* ===== 본문 ===== */}
-        <div>
-          <div className="hero herox" id="hero">
-            <div className="hx-main">
-              <div className="hx-eyebrow">목표까지 총 실비용 · {optName} 기준</div>
-              <div className="hx-num">
-                {c.remain <= 0 ? "목표 달성 완료 🎉" : <CostLabel n={c.optTotal} />}
-              </div>
-              <div className="hx-sub">
-                현재 누적 <b className="num">{won(curAch)}</b> → 목표 <b className="num">{won(goalAmt)}</b>까지{" "}
-                <b className="num">{won(c.remain)}</b> 남음. 적용 충전 할인 <b>{pct(c.effD * 100)}</b>.
-              </div>
-              <div className="hx-chips">
-                <span className="hx-chip dot">1만원 실적당 <span className="num">{won(c.optPer10k)}</span></span>
-                {c.remain > 0 && (
-                  <span className="hx-chip">이번 달 <CostLabel n={c.plan.totalCost} /></span>
-                )}
-                <span className="hx-chip">회수 후 순비용률 <span className="num">{pct(c.netRate)}</span></span>
-              </div>
-            </div>
-            <div className="hx-ring">
-              <ProgressRing pct={progPct}>
-                <div className="pct">{Math.round(progPct)}%</div>
-                <div className="to">목표 <b>{targetName}</b>까지</div>
-              </ProgressRing>
-              <div className="hx-ringcap">
-                현재 <b>{MVP_GRADES[+settings.mvpGrade] || "무등급"}</b> · 최적 <b>{optName}</b>
-              </div>
-            </div>
-          </div>
-
-          {/* 1. 방식 비교 */}
-          <div className="card" id="sec1">
-            <h2><span className="n">1</span>기초 엠작 방식 비교</h2>
-            <p className="desc">1만원치 실적을 쌓는 데 실제로 나가는 현금입니다. 낮을수록 이득이고, 시세가 좋으면 마이너스(=돈이 남음)도 나옵니다.</p>
-            <div className="mcards">
-              <div className={"mcard" + (c.giftBest ? " best" : "")}>
-                <div className="mc-name">선물식</div>
-                <div className="mc-val num">{won(c.gift)}</div>
-                <div className="mc-sub">1만원 실적당 순현금</div>
-                <div className="mc-bar"><i style={{ width: barW(c.gift) }} /></div>
-                <div className="mc-delta">{c.giftBest ? "기준 · 최저" : <>메소마켓 대비 +{won(c.gift - bestBasicVal)}</>}</div>
-              </div>
-              <div className={"mcard" + (!c.giftBest ? " best" : "")}>
-                <div className="mc-name">메소마켓</div>
-                <div className="mc-val num">{won(c.market)}</div>
-                <div className="mc-sub">1만원 실적당 순현금</div>
-                <div className="mc-bar"><i style={{ width: barW(c.market) }} /></div>
-                <div className="mc-delta">{!c.giftBest ? "기준 · 최저" : <>선물식 대비 +{won(c.market - bestBasicVal)}</>}</div>
-              </div>
-            </div>
-            <div className="note">
-              현재 시세에서 <b>{basicName}</b>이 1만원당 {won(Math.abs(c.gift - c.market))} 더 쌉니다.
-              적용 충전 할인 <b>{pct(c.effD * 100)}</b>, 최적 순비용률 <b>{pct(c.netRate)}</b>{c.netRate < 0 ? " (이득!)" : ""}.
-            </div>
-          </div>
-
-          {/* 2. 목표 총비용 */}
-          <div className="card" id="sec2">
-            <h2><span className="n">2</span>목표 등급까지 총비용 (기초 방식)</h2>
-            <p className="desc">지금 누적에서 목표 등급까지 채우는 데 최소 얼마가 드는지 봅니다.</p>
-
-            {/* 현재 누적 실적을 어디서 가져올지. 이 선택 하나가 히어로의 진행률 링과 아래 모든 비용을 좌우한다.
-                예전에는 '직접 입력'만 있었고 기본값이 0이라, 실제로는 다이아인 사람도 링이 0% 로 보였다. */}
-            <div className="curmode">
-              <div className="calmodes" role="group" aria-label="현재 누적 실적 기준">
-                <button className={"calmode" + (!fromLedger ? " on" : "")}
-                  aria-pressed={!fromLedger} onClick={() => setSettings({ curSource: "manual" })}>
-                  직접 입력
-                </button>
-                <button className={"calmode" + (fromLedger ? " on" : "")}
-                  aria-pressed={fromLedger} onClick={() => setSettings({ curSource: "ledger" })}>
-                  내 기록 사용
-                </button>
-              </div>
-              <span className="hint curmode-hint">
-                {fromLedger
-                  ? <>거래 기록에 쌓인 <b>최근 13주 누적 {won(ledgerCum)}</b>을 실적으로 쓰고 있습니다.</>
-                  : hasLedger
-                    ? <>넣은 숫자로 계산합니다. 참고로 거래 기록 기준 누적은 <b>{won(ledgerCum)}</b>입니다.</>
-                    : <>넣은 숫자로 계산합니다. 거래 기록을 쌓으면 실제 누적을 불러올 수 있습니다.</>}
-              </span>
-            </div>
-
-            <div className="formgrid">
-              <div>
-                <label>목표 등급</label>
-                <CSelect value={settings.tierSel} options={tierOptions}
-                  onChange={(v) => setSettings({ tierSel: v, tierAmt: (tiers[+v] || tiers[tiers.length - 1]).amt })} />
-              </div>
-              <div><label>목표 기준 금액 (원)</label><NumInput value={settings.tierAmt} step={10000} onChange={(v) => setSettings({ tierAmt: v })} /></div>
-              <div>
-                <label>현재 누적 실적 (원)</label>
-                {/* '내 기록' 모드에서는 원장이 진실이라 편집할 것이 없다. 직접 입력값은 지우지 않고 보존한다 —
-                    '직접 입력'으로 되돌리면 예전에 넣어 둔 값이 그대로 돌아온다. */}
-                {fromLedger
-                  ? <div className="readnum num" aria-readonly="true">{won(ledgerCum)}</div>
-                  : <NumInput value={settings.curAchieved} step={10000} onChange={(v) => setSettings({ curAchieved: v })} />}
-              </div>
-              <div><label>분할 방식</label><CSelect value={settings.months} onChange={(v) => setSettings({ months: v })} options={splitOptions} /></div>
-            </div>
-            <div className="kpi">
-              <KpiBox title="남은 실적">{won(c.remain)}</KpiBox>
-              <KpiBox title="최소 실비용 (기초 최적)" best><CostLabel n={c.bestTotal} /></KpiBox>
-              <KpiBox title="평균 충전 할인">{pct(c.effD * 100)}</KpiBox>
-            </div>
-            {installRows(c.bestTotal)}
-            <div className="note">
-              {c.remain <= 0 ? "이미 목표 실적을 달성했습니다. 🎉" : (
-                <>
-                  남은 <b>{won(c.remain)}</b>을 <b className="muted">{basicName}</b>으로 채우면 실제 지출 <CostLabel n={c.bestTotal} />.
-                  {c.installments > 1 && <><br />· 분할: {c.installments}회, 회당 {won(c.remain / c.installments)} 충전</>}
-                  {c.alloc.breakdown.length > 0 && <><br />· 충전 배분: {c.alloc.breakdown.map((b) => `${b.name} ${won(b.use)}(${b.rate}%)`).join(", ")}</>}
-                  {c.alloc.leftover > 0 && <><br />· 한도 초과 {won(c.alloc.leftover)}은 정가 충전</>}
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* 3. 경매장 되팔기 */}
-          <div className="card" id="sec3">
-            <h2><span className="n">3</span>경매장 캐시템 되팔기 분석</h2>
-            <p className="desc">캐시템을 사서 경매장에 되파는 방식입니다. 얼마에 팔아야 본전인지, 실제로 얼마가 돌아오는지 아이템별로 비교합니다.</p>
-            <div className="hint" style={{ marginBottom: 12 }}>
-              억당 회수 현금(수수료 {c.feePct}% 반영): <b>{won(1e8 * (1 - c.f) * c.s)}</b> / 1억 메소
-            </div>
-            {/* 기본 목록이 20종을 넘어 한 줄에 다 깔면 아무것도 찾을 수 없다 → 카테고리 필터로 접는다.
-                비어 있는 카테고리는 탭 자체를 감춘다(목록을 커스터마이즈한 사용자에게 죽은 탭을 보이지 않게). */}
+        </details>
+        <details>
+          <summary>목표 금액 직접 설정</summary>
+          <label>목표 실적 직접 설정 (캐시)</label>
+          <NumInput ariaLabel="목표 실적" value={settings.tierAmt} step={10000} onChange={(v) => setSettings({ tierAmt: v })} />
+        </details>
+        <button className="reset-budget" onClick={resetAll}>시세와 조건 초기화</button>
+      </aside>
+      <div className="card budget-result">
+        <h2>{row ? cycle + " 비용 비교" : "비용 비교"}</h2>
+        {c.creditMeso > 0 && <p className="hint">직접 구매 비용은 신규 크레딧 판매액 {won(c.creditMeso * c.s)}을 뺀 금액이에요. 선물은 제외돼요.</p>}
+        <div className="price-head"><span>방법</span><span>거래 시세</span><span>1만 캐시당 비용</span><span>{row ? "이번 회차 비용" : "목표까지 총비용"}</span></div>
+        <PriceRow name="선물식" icon={<IconBanknote />} per={c.gift} calc={c} split={!!splitPlan}>
+          <label>1만 캐시 선물 · 구매 적립 0</label>
+          <div><NumInput noStepper ariaLabel="선물식 · 1만 캐시당 판매 가격(원)" value={settings.giftCashQuote}
+            onChange={(v) => setSettings({ giftCashQuote: v })} />원</div>
+        </PriceRow>
+        <PriceRow name="메소마켓" icon={<IconCoins />} per={c.marketNet} calc={c} split={!!splitPlan}>
+          <label>1억 메소당 메포 · 직접 구매</label>
+          <div><NumInput noStepper ariaLabel="1억 메소당 메이플포인트" value={+convertMarketQuote(settings.marketRatio).toFixed(4)}
+            onChange={(v) => setSettings({ marketRatio: convertMarketQuote(v) })} />메포</div>
+        </PriceRow>
+        {items.map((it, i) => {
+          const row = c.itemRows[i];
+          return (
+            <PriceRow key={it._k ?? i} name="아이템 판매" icon={<IconTag />} calc={c} split={!!splitPlan}
+              per={row?.sellEok > 0 ? row.perCost : null}
+              missing={row?.empty ? "구매가를 입력해 보세요" : "판매가를 입력해 보세요"}
+              remove={<button className="del" aria-label={(it.name || "아이템") + " 삭제"} onClick={() => delItem(i)}>×</button>}>
+              <input aria-label="아이템 이름" placeholder="아이템 이름" value={it.name || ""} onChange={(e) => setItem(i, { name: e.target.value })} />
+              <div><label>구매가</label><NumInput noStepper ariaLabel="개당 구매가(캐시)" value={it.cash || ""} onChange={(v) => setItem(i, { cash: v })} />캐시</div>
+              <div><label>판매가</label><NumInput noStepper ariaLabel="경매장 판매가(억 메소)" placeholder="예: 3.5" value={it.sell || ""} onChange={(v) => setItem(i, { sell: v })} />억 메소</div>
+            </PriceRow>
+          );
+        })}
+        <details ref={catalogPanel} className="add-catalog">
+          <summary>아이템 추가</summary>
+          <p className="hint">묶음은 전체 판매가를 입력하세요. 거래 가능 여부와 기한은 게임에서 확인하세요.</p>
+          <button className="btn sm" onClick={() => addItem()}>직접 입력</button>
             <div className="presetbar">
               <span className="pblabel">자주 쓰는 아이템</span>
               <div className="catpills" role="tablist" aria-label="아이템 카테고리">
@@ -344,13 +234,13 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
             </div>
             <div className="chips itemchips">
               {shownItems.map((p) => (
-                <span key={p._k} className={"chip" + (p.source === "user" ? " mine" : "")}
+                <button type="button" key={p._k} className={"chip" + (p.source === "user" ? " mine" : "")}
                   title={p.source === "user" ? (p.overrides ? "기본 아이템을 수정한 내 아이템" : "내가 추가한 아이템") : "기본 아이템"}
-                  onClick={() => addItem({ name: p.name, cash: p.cash, sell: "", mAllowed: p.mAllowed !== false, mil: p.mAllowed !== false })}>
+                  onClick={() => addItem({ name: p.name, cash: p.cash, sell: "", mAllowed: p.mAllowed !== false, mil: false })}>
                   <IconView icon={p.icon} />{p.name || "(무명)"}{" "}
-                  <span className="fx">{p.cash ? (+p.cash).toLocaleString() + "원" : ""}{p.mAllowed === false ? " · 마일불가" : ""}</span>
+                  <span className="fx">{p.cash ? (+p.cash).toLocaleString() + "원" : ""}</span>
                   {p.source === "user" && <span className="own">{p.overrides ? "수정됨" : "내 것"}</span>}
-                </span>
+                </button>
               ))}
               {!shownItems.length && <span className="hint">이 분류에 표시할 아이템이 없습니다.</span>}
             </div>
@@ -365,10 +255,10 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
                       같은 열이 행마다 다른 폭을 요구해 칸 크기가 들쭉날쭉해진다. */}
                   <colgroup>
                     <col style={{ width: "16%" }} /><col style={{ width: "24%" }} /><col style={{ width: "15%" }} />
-                    <col style={{ width: "13%" }} /><col style={{ width: "9%" }} /><col style={{ width: "10%" }} />
+                    <col style={{ width: "13%" }} /><col style={{ width: "10%" }} />
                     <col style={{ width: "13%" }} />
                   </colgroup>
-                  <thead><tr><th>아이콘</th><th>이름</th><th>분류</th><th>캐시가(원)</th><th className="milh">마일가능</th><th>구분</th><th></th></tr></thead>
+                  <thead><tr><th>아이콘</th><th>이름</th><th>분류</th><th>캐시가(원)</th><th>구분</th><th></th></tr></thead>
                   <tbody>
                     {listItems.map((it) => {
                       const mine = it.source === "user";
@@ -409,11 +299,7 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
                               ? <NumInput noStepper step={100} value={it.cash || ""} onChange={(v) => setMyItem(it.id, { cash: v })} />
                               : <span className="ro num">{it.cash ? (+it.cash).toLocaleString() : "–"}</span>}
                           </td>
-                          <td className="mil-cell">
-                            {mine
-                              ? <input type="checkbox" checked={it.mAllowed !== false} onChange={(e) => setMyItem(it.id, { mAllowed: e.target.checked })} />
-                              : <span className="ro">{it.mAllowed === false ? "불가" : "가능"}</span>}
-                          </td>
+
                           <td>
                             {mine
                               ? <span className={"tag " + (it.overrides ? "edited" : "own")}>{it.overrides ? "수정됨" : "내 아이템"}</span>
@@ -464,145 +350,38 @@ export default function CalcTab({ settings, setSettings, charges, setCharges, it
                       (id 는 한 번 정해지면 바뀌지 않는다. 이름을 입력할 때 id 를 다시 계산하면 React key 가 바뀌어
                        입력 도중 리마운트로 포커스를 잃는다.) */}
                   <button className="btn sm" onClick={() => onAddMyItems([{ id: uid(), name: "", cash: "", mAllowed: true, icon: "", cat: "etc" }])}>+ 새 항목</button>
-                  <button className="btn ghost sm" onClick={addTableRowsToList}>아래 표를 목록에 추가</button>
+                  <button className="btn ghost sm" onClick={addTableRowsToList}>비교 중인 아이템 저장</button>
                 </div>
               </div>
             )}
-            <div className="tblx">
-              <table id="itemTable">
-                <thead>
-                  <tr><th>아이템</th><th>캐시가격(원)</th><th>판매가(억메소)</th><th className="milh">마일리지</th><th>본전(억)</th><th>회수(현금)</th><th>손익(현금)</th><th>1만원 실적당</th><th>회수율</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {items.map((it, i) => {
-                    const r = c.itemRows[i] || { empty: true };
-                    return (
-                      <tr key={it._k} className={r.win ? "win" : ""}>
-                        <td><input placeholder="아이템명" value={it.name || ""} onChange={(e) => setItem(i, { name: e.target.value })} /></td>
-                        <td><NumInput noStepper step={100} placeholder="예:5900" value={it.cash || ""} onChange={(v) => setItem(i, { cash: v })} /></td>
-                        <td><NumInput noStepper step={0.01} placeholder="예:0.9" value={it.sell || ""} onChange={(v) => setItem(i, { sell: v })} /></td>
-                        <td className="mil-cell">
-                          {it.mAllowed !== false ? (
-                            <input type="checkbox" checked={!!it.mil} onChange={(e) => setItem(i, { mil: e.target.checked })} />
-                          ) : (
-                            <span className="fx" title="마일리지 사용 불가">불가</span>
-                          )}
-                        </td>
-                        <td className="num">{r.empty ? "–" : eok(r.breakEok)}</td>
-                        <td className="num">{r.empty ? "–" : won(r.recoveredItem)}</td>
-                        <td className="num">{r.empty ? "–" : <PlLabel p={r.profit} />}</td>
-                        <td className="num">{r.empty ? "–" : <CostLabel n={r.perCost} />}</td>
-                        <td className="num">{r.empty ? "–" : pct(r.recRate)}</td>
-                        <td><button className="del" title="삭제" onClick={() => delItem(i)}>×</button></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <div className="row-actions"><button className="btn" onClick={() => addItem()}>+ 빈 행 추가</button></div>
-            <div className="kpi">
-              <KpiBox title="합계 실적">{c.sumAch ? won(c.sumAch) : "–"}</KpiBox>
-              <KpiBox title="합계 순비용">{c.sumAch ? <CostLabel n={c.sumCost} /> : "–"}</KpiBox>
-              <div className="box">
-                <div className="t">가장 효율적인 아이템</div>
-                <div className="v" style={{ fontSize: 16 }}>
-                  {c.bestName === "–" ? "–" : (
-                    <>
-                      {c.bestName}<br />
-                      <span className="hint">
-                        1만원당 {won(c.bestPer)} {isFinite(c.bestPer) && c.bestPer < c.bestBasic && <span className="good">(1·2번보다 유리)</span>}
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-            <div className="note">본전가보다 비싸게 팔면 이득(초록), 싸게 팔면 손해(빨강)입니다. 경매장 시세는 매일 움직이니 팔기 전에 한 번 확인하세요.</div>
-          </div>
-
-          {/* 4. 통합 최적 */}
-          <div className="card" id="sec4">
-            <h2><span className="n">4</span>통합 최적 총비용 (경매장 포함)</h2>
-            <p className="desc">선물식, 메소마켓, 경매장 되팔기 중에서 지금 시세로 제일 싼 걸 골라 총비용을 냅니다.</p>
-            <div className="kpi">
-              <div className="box best"><div className="t">최적 방식</div><div className="v" style={{ fontSize: 17 }}>{optDisp}</div></div>
-              <KpiBox title="1만원 실적당 단가"><CostLabel n={c.optPer10k} /></KpiBox>
-              <KpiBox title="목표까지 총 실비용"><CostLabel n={c.optTotal} /></KpiBox>
-            </div>
-            {installRows(c.optTotal)}
-            <div className="note">
-              {c.remain <= 0 ? "이미 목표 실적을 달성했습니다. 🎉" : c.useItem ? (
-                <>
-                  <b className="good">경매장 되팔기</b> · {c.bestName}<br />
-                  기초 방식보다 저렴 → 2번 대비 <span className="good">{won(c.bestTotal - c.optTotal)} 추가 절감</span><br />
-                  <span className="muted">※ 되팔기·마일리지 등 현실 제약은 근사</span>
-                </>
-              ) : (
-                <>
-                  <b className="muted">{basicName}</b>이 경매장 되팔기보다 싸거나 같습니다.<br />
-                  3번에 되팔 아이템을 입력하면 이 비교에 자동 반영됩니다.
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* 5. 마일리지 */}
-          <div className="card" id="sec5">
-            <h2><span className="n">5</span>마일리지 수급</h2>
-            <p className="desc">이번 충전으로 쌓이는 마일리지와, 3번에서 마일리지로 결제하기로 한 아이템에 필요한 양입니다.</p>
-            <div className="kpi">
-              <KpiBox title="월 적립 (≈5%, 한도 반영)"><span className="mil"><span className="num">{mlN(c.earnPerMonth)}</span><span className="u"> 마일리지 적립</span></span></KpiBox>
-              <KpiBox title="3번 마일 아이템 소요(1세트)"><MilUse n={c.milNeed} /></KpiBox>
-              <KpiBox title="월 사용 가능(보유)"><span className="num">{mlN(c.milAvail)}</span><span className="u"> 마일리지</span></KpiBox>
-            </div>
-            <div className="note">
-              {c.remain <= 0 && c.milNeed <= 0 ? "목표·아이템을 입력하면 마일리지 적립/소요가 계산됩니다." : (
-                <>
-                  월 넥슨캐시 사용액 {won(c.monthlyCharge)}의 약 5%를 매월 적립{c.rawMonth > c.capM ? ` (월 한도 ${ml(c.capM)} 적용)` : ""}.
-                  {" "}{c.months}개월 누적 약 <b>{ml(c.earnTotal)}</b>. 3번 마일 아이템 1세트 소요 {c.milNeed > 0 ? ml(c.milNeed) : "0"}.
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* 6. 최적 플랜 */}
-          <div className="card" id="sec6">
-            <h2><span className="n">6</span>이번 달 최적 실행 플랜</h2>
-            <p className="desc">이번 달 채울 실적을 어떤 조합으로 사는 게 제일 싼지 짜 줍니다. 마일리지는 보유량 안에서 효율 좋은 쪽에 먼저 씁니다.</p>
-            <div className="tblx"><table>
-              <thead><tr><th>구성 (구매/판매 방식)</th><th>채우는 실적</th><th>실비용</th><th>마일리지 소모</th></tr></thead>
-              <tbody>
-                {c.remain <= 0 ? (
-                  <tr><td colSpan={4}>목표 실적을 이미 달성했습니다. 🎉</td></tr>
-                ) : (
-                  c.plan.steps.map((st, i) => (
-                    <tr key={i}>
-                      <td>{st.label}</td>
-                      <td className="num">{won(st.ach)}</td>
-                      <td className="num"><CostLabel n={st.cost} /></td>
-                      <td className="num"><MilUse n={st.mil} /></td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table></div>
-            <div className="kpi">
-              <KpiBox title="이번 달 총 실비용" best>{c.remain <= 0 ? "–" : <CostLabel n={c.plan.totalCost} />}</KpiBox>
-              <KpiBox title="이번 달 마일리지 소모">{c.remain <= 0 ? "–" : <MilUse n={c.plan.milUsed} />}</KpiBox>
-              <KpiBox title="전체(개월 합산) 실비용">{c.remain <= 0 ? "–" : <CostLabel n={c.plan.totalCost * c.months} />}</KpiBox>
-            </div>
-            {c.remain > 0 && (
-              <div className="note">
-                이번 달 목표 실적 <b>{won(c.monthlyAch)}</b> · 실비용 <CostLabel n={c.plan.totalCost} /> · 마일리지 <MilUse n={c.plan.milUsed} />.
-                {c.plan.milUsed >= c.milAvail - 1 && c.plan.steps.some((x) => x.mil > 0) && <><br />· 마일리지 월 한도를 모두 사용했습니다.</>}
-                <br />· 전체 {c.months}개월 누적 실비용 약 {won(c.plan.totalCost * c.months)}.
-              </div>
-            )}
-          </div>
-        </div>
+        </details>
+        <CreditShop calc={c} splitPlan={splitPlan} selected={selected} settings={settings} setSettings={setSettings} items={items} />
+        <details className="math-detail">
+          <summary>계산 과정</summary>
+          <p>{row ? "선택한 회차의 충전액은 " + row.amount.toLocaleString() + "캐시입니다." : "현재 실적에서 목표까지 " + c.remain.toLocaleString() + "캐시가 더 필요합니다."} 총비용은 1만 캐시당 비용에 {c.remain / 10000}을 곱한 뒤 원 단위로 반올림합니다. 화면에 표시된 단가는 이미 반올림한 값이라 직접 곱하면 몇 원 차이가 날 수 있어요.</p>
+          <p>1만 캐시를 충전할 때 할인 {pct(c.effD * 100)}를 적용하면 {won(unitCost)}을 냅니다. 여기서 돌려받는 돈을 뺀 금액이 실비용입니다.</p>
+          <p><b>선물식</b>　{won(unitCost)} − {won(c.giftRecovery)} = {won(c.gift)}</p>
+          <p><b>메소마켓 · 크레딧 판매 전</b>　1만 메포로 {eok(10000 * settings.marketRatio / 1e8)} 메소를 사서 현금으로 바꿉니다.<br />
+            {won(unitCost)} − {won(unitCost - c.market)} = {won(c.market)}</p>
+          {c.creditMeso > 0 && <p>직접 구매 시 신규 크레딧으로 산 상품을 팔면 수수료를 뺀 {c.creditMeso.toLocaleString()} 메소를 받아요. 위 비용 비교는 이 금액을 입력한 메소 시세로 환산한 {won(c.creditMeso * c.s)}을 차감해요. 아래 개별 상품의 손익은 차감 전 기준이에요.</p>}
+          {c.itemRows.map((r, i) => !r.empty && (
+            <p key={items[i]._k ?? i}><b>{r.name}</b>　수수료 {c.feePct}%를 뺀 뒤 본전을 찾으려면 개당 {eok(r.breakEok)} 메소에 팔아야 합니다.
+              {r.sellEok > 0 && <><br />개당 회수액 {won(r.recoveredItem)} · 회수율 {pct(r.recRate)} · <PlLabel p={r.profit} /></>}
+            </p>
+          ))}
+          {items.length > 0 && <p>아이템은 개당 비용을 남은 실적에 비례해 계산합니다. 실제 구매 수량에 따라 총비용이 달라질 수 있어요.</p>}
+          {items.length > 0 && items.every((it) => +it.cash > 0 && +it.sell > 0) &&
+            <p>입력한 아이템을 한 개씩 사면 실적 {won(c.sumAch)} · <CostLabel n={c.sumCost} /></p>}
+        </details>
+        <details className="math-detail">
+          <summary>{row && (selected + 1) + "회차 "}충전 계획과 크레딧</summary>
+          <p>{c.remain.toLocaleString()}캐시 충전 · <CostLabel n={c.optTotal} /></p>
+          {c.alloc.breakdown.map((b, i) => <p key={i}>{b.name}　{won(b.use)} 충전 ({b.points == null ? b.rate + "% 할인" : "적립 " + b.points.toLocaleString() + b.unit})</p>)}
+          {c.alloc.leftover > 0 && <p>정가 충전 {won(c.alloc.leftover)}</p>}
+          <p><b>메이플크레딧 적립 예상</b>　총 {Math.floor(c.creditTotal).toLocaleString()} 크레딧</p>
+          <p>10캐시 이상 상품을 넥슨캐시로 직접 사면 {pct(c.creditRate * 100)}가 적립됩니다. 메포 지급 패키지도 선물하면 보내는 사람과 받는 사람 모두 적립되지 않습니다. 보유 메포 사용과 크레딧 전액 결제도 제외합니다. 청약철회가 가능한 상품은 캐시 보관함에서 인벤토리로 옮길 때, 불가능한 상품은 구매 즉시 적립됩니다.</p>
+        </details>
       </div>
-
       {/* 기본 아이템 수정 = '내 아이템으로 복사' 안내를 거친다. 카탈로그는 운영자 소유라 직접 못 고친다. */}
       {editing && (
         <ItemEditModal

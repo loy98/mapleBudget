@@ -1,4 +1,4 @@
-import { DEFAULT_ITEMS, itemCat } from "./constants.js";
+import { CATALOG_JULY_2026, DEFAULT_ITEMS, itemCat } from "./constants.js";
 
 // ============================================================
 // 카탈로그(운영자) / 내 아이템(유저) 분리
@@ -50,6 +50,33 @@ export function validCatalog(catalog) {
     out.push({ ...c, name, cat: itemCat(c.cat) });
   });
   return out;
+}
+
+// schema.sql 초기 시드에는 원더베리와 프리미엄 성형 가격이 잘못 기재돼 있다.
+const initialPrices = new Map([
+  ["로얄 스타일 쿠폰 10개", 22000], ["로얄 스타일 쿠폰 20개", 44000],
+  ["원더베리", 3900], ["플래티넘 카르마의 가위", 5900],
+  ["프리미엄 헤어 쿠폰", 5500], ["프리미엄 성형 쿠폰", 5500], ["뷰티 쿠폰", 4900],
+]);
+const newItems = DEFAULT_ITEMS.slice(CATALOG_JULY_2026.length);
+// 운영 중인 21종 목록에서는 로얄 쿠폰 두 종이 빠져 있다. 이 두 종은 다시 추가하지 않는다.
+const liveCatalog2026 = CATALOG_JULY_2026.filter(row =>
+  row.name !== "로얄 헤어 쿠폰" && row.name !== "로얄 성형외과 쿠폰");
+
+// 이전 배포본만 화면에서 보완한다. 구버전 복사본 정리에는 당시 배포한 원본을 사용한다.
+// 운영자가 신규 목록을 직접 관리하면 app_config.catalogVersion으로 보완을 종료한다.
+export function displayCatalog(catalog, catalogVersion) {
+  const rows = validCatalog(catalog);
+  if (catalogVersion || !Array.isArray(catalog) || !catalog.length) return rows;
+  if (rows.length === initialPrices.size && rows.every(r => initialPrices.get(r.name) === +r.cash)) {
+    return validCatalog(DEFAULT_ITEMS);
+  }
+  const names = new Set(rows.map(row => row.name));
+  const liveSet = names.size === liveCatalog2026.length && liveCatalog2026.every(row => names.has(row.name));
+  if (liveSet || CATALOG_JULY_2026.every(row => names.has(row.name))) {
+    return [...rows, ...newItems.filter(row => !names.has(row.name))];
+  }
+  return rows;
 }
 
 // 화면에 그릴 목록을 만든다. 카탈로그를 깔고, 같은 이름의 내 아이템이 있으면 그것으로 덮는다.
@@ -135,7 +162,10 @@ export function differsFromBase(row, base) {
 //
 // 이 함수는 **멱등**이다: 한 번 돌고 나면 남은 행은 전부 origin:"user" 라서 다음 호출은 아무것도 하지 않는다.
 export function planItemMigration(myItems, catalog) {
-  const base = new Map(validCatalog(catalog).map((c) => [matchKey(c.name), c]));
+  // 7월 이후 추가된 아이템은 예전 사용자 목록에 값까지 같은 커스텀 항목으로 존재할 수 있다.
+  const deployed = Array.isArray(catalog) && catalog.length ? catalog : CATALOG_JULY_2026;
+  const base = new Map(validCatalog(deployed).map((c) => [matchKey(c.name), c]));
+  for (const added of newItems) base.delete(added.name);
   const rows = (myItems || []).filter(isRow);
 
   const removeIds = []; // 삭제 표식을 남길 id (다른 기기의 복사본까지 정리된다)

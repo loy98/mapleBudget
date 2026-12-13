@@ -1,0 +1,39 @@
+.credit-shop{border-top:1px solid var(--line);padding-top:15px;font-size:14px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cs-head,.cs-custom,.cs-best>div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.cs-head h3{margin:0;font-size:17px}
+.credit-shop select,.credit-shop input{width:100%;min-width:0;padding:8px;border:1px solid var(--line);background:var(--panel);border-radius:8px;font-size:14px;color:var(--txt)}
+.credit-shop select{width:auto;max-width:100%;font-size:13px;cursor:pointer}
+.credit-shop .cs-custom{margin:10px 0}
+.credit-shop .cs-custom{justify-content:flex-start}
+.cs-custom input{max-width:140px}
+.cs-sum{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center;background:var(--panel2);padding:12px;border-radius:12px;text-align:center;margin:12px 0 8px}
+.credit-shop small{display:block;color:var(--sub);font-weight:400;font-size:12px}
+.cs-sum small{margin-bottom:4px}
+.cs-sum strong,.cs-sum input{display:block;text-align:center;font:600 17px/36px var(--font-num)}
+.cs-sum input{padding:0 3px}
+.cs-sum>span{padding-top:20px;color:var(--sub)}
+.cs-sum div:last-child strong,.cs-best strong,.cs-line b,.credit-shop .cs-link{color:var(--accent-strong)}
+.credit-shop p{margin:8px 0;font-size:13px;color:var(--sub);word-break:keep-all}
+.credit-shop .cs-link{border:0;background:none;padding:0;cursor:pointer;text-decoration:underline;text-underline-offset:3px;font:inherit}
+.cs-best{padding:12px 14px;background:var(--accent-faint);border-radius:12px;margin:8px 0}
+.cs-best b{word-break:keep-all}
+.cs-best strong{font-size:18px}
+.cs-best small{margin-top:4px}
+.credit-shop details{border:0}
+.credit-shop summary{flex-wrap:wrap}
+.cs-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(78px,21%) minmax(84px,25%);gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line);word-break:keep-all}
+.cs-label{font-size:12px;color:var(--sub)}
+.cs-line input,.cs-line>:not(:first-child){text-align:right}
+@media(max-width:600px){
+  .cs-sum{padding:9px 6px;gap:5px}
+  .cs-sum strong,.cs-sum input{font-size:14px}
+  .cs-line{gap:6px;font-size:13px}
+  .cs-label,.cs-line small{font-size:11px}
+  .credit-shop summary,.credit-shop select{font-size:12px}
+  .credit-shop input{padding-inline:4px}
+}
+
+.cs-recovery{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;font-size:13px;color:var(--sub);margin:8px 0;word-break:keep-all}
+.cs-recovery b{color:var(--accent-strong)}
+.credit-shop .cs-apply{display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--txt);margin:12px 0;font-size:13px}
+.credit-shop .cs-apply input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
