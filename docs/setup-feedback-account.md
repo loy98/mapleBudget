@@ -71,9 +71,16 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 
 동작:
 - **Insert** 시 운영자(`FEEDBACK_NOTIFY_TO`)에게 접수 사실만 알린다. 문의 데이터는 Resend에 전달하지 않는다.
-- 기존 웹훅이 **Update**를 보내더라도 함수가 무시한다. 새로 설정할 때는 Insert만 구독한다.
+- 2026년 12월 13일 운영 웹훅에서 **Update** 구독을 해제했다. 신규 접수만 구독한다. 이전 구성이 Update를 보내더라도 함수가 무시한다.
 - 첨부가 있는 새 문의에만 `consent_version`을 `privacy-v2`로 기록한다. 구 버전이 이메일을 포함해 접수하면 DB가 `feedback_email_paused`로 거절한다. 새로고침 후 주소 없이 다시 접수한다.
-- 회신 기능을 재개하려면 Resend의 저장·발송 국가, 보관 기간과 추적 설정을 확인한다. 현행·예정 방침과 동의 화면을 함께 고치고 새 동의를 받아야 한다. 과거 동의를 다른 조건의 발송에 사용하지 않는다.
+- 회신 기능을 재개하기 전에는 아래 운영 설정을 다시 대조한다. 현행·예정 방침과 동의 화면을 함께 고치고 새 동의를 받아야 한다. 과거 동의를 다른 조건의 발송에 사용하지 않는다.
+
+### 2026년 12월 13일 확인한 메일 경로
+
+| 용도 | 운영 설정 | 설정 변경 시 확인할 내용 |
+|---|---|---|
+| 운영자 새 문의 알림 | Resend에서 `maplemvpcalculator.com` 도메인 인증 완료. 도쿄 리전, Transactional Free. 열람·클릭 추적 미설정, 수신 기능 꺼짐 | [발송 지역](https://resend.com/docs/dashboard/domains/regions)과 [미국 저장 및 보관 기간](https://resend.com/security/gdpr/)을 구분한다. 메일·로그 30일, 백업 7일. 이용자 데이터는 알림 내용에 추가하지 않는다. |
+| 이메일 로그인 | Supabase Auth의 사용자 지정 SMTP가 켜져 있다. Gmail의 `smtp.gmail.com` 포트 465로 발송한다. 별도의 Send Email 훅은 없다. 링크 유효기간은 3,600초다. | 로그인 링크와 발송 사본의 처리 기간을 구분한다. [메일함 확인 기준](privacy-cleanup.md#mailbox)에 따라 사본을 점검한다. 제공자나 만료 시간을 바꾸면 로그인 안내, 공지 및 현행·시행 예정 방침도 함께 변경한다. |
 
 메일 발송이 실패해도 함수는 200 을 돌려준다(웹훅 무한 재시도 방지). 실패 사유는
 대시보드 → Edge Functions → `feedback-notify` → **Logs** 에서 본다.
