@@ -3,25 +3,64 @@
   max-width: 960px;
   margin: 8px auto;
   padding: 12px 16px;
-  background: #f9f2e4;
-  color: #393127;
-  border: 1px solid #c8b898;
+  background: var(--panel, #fbf8f1);
+  color: var(--txt, #393127);
+  border: 1px solid var(--line, #c8b898);
   border-radius: 10px;
-  font: 14px/1.55 system-ui, sans-serif;
+  font: 14px/1.6 var(--font-body, system-ui, sans-serif);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 #usage-notice span { flex: 1 1 360px; word-break: keep-all; overflow-wrap: anywhere; }
-#usage-notice a { color: inherit; text-decoration: underline; }
+#usage-notice strong { width: 100%; font-size: 19px; letter-spacing: -.03em; }
+#usage-notice small { display: block; margin-top: 8px; font-size: 13px; color: var(--sub, #625947); }
+#usage-notice a { color: var(--accent-strong, #964806); text-decoration: underline; text-underline-offset: 3px; }
+#usage-notice .usage-actions { display: flex; gap: 10px; }
+#usage-notice .usage-actions:empty { display: none; }
 #usage-notice button {
   background: transparent;
   color: inherit;
   border: 1px solid currentColor;
-  padding: 8px 12px;
+  padding: 9px 12px;
   font: inherit;
-  border-radius: 7px;
+  font-weight: 600;
+  border-radius: 9px;
   cursor: pointer;
 }
-#usage-notice button:hover { background: #eae0ce; }
+#usage-notice button:hover { background: var(--panel2, #eee7d8); }
+#usage-notice button:focus-visible { outline: 2px solid var(--accent-strong, #964806); outline-offset: 2px; }
+dialog#usage-notice:not([open]) { display: none; }
+dialog#usage-notice::backdrop { background: rgb(0 0 0 / 40%); }
+html:has(dialog#usage-notice[open]) { overflow: hidden; }
+dialog#usage-notice[open] {
+  position: fixed;
+  inset: auto 0 24px;
+  margin: auto;
+  width: min(540px, 94vw);
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  display: block;
+  padding: 24px;
+  border-radius: 18px;
+  box-shadow: 0 12px 48px rgb(0 0 0 / 24%);
+}
+dialog#usage-notice span { display: block; margin-top: 8px; }
+dialog#usage-notice a { display: inline-block; margin-top: 8px; }
+dialog#usage-notice .usage-actions { display: grid; grid-template-columns: 1fr 1fr; margin-top: 18px; }
+dialog#usage-notice button { min-height: 46px; padding-inline: 4px; }
+@media (max-width: 560px) {
+  dialog#usage-notice[open] {
+    bottom: 0;
+    width: 100%;
+    max-height: 95dvh;
+    border-radius: 18px 18px 0 0;
+    padding: 20px 18px calc(20px + env(safe-area-inset-bottom));
+  }
+  dialog#usage-notice button { font-size: 13px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog#usage-notice[open] { animation: usage-enter .2s ease-out; }
+  @keyframes usage-enter { from { transform: translateY(32px); opacity: 0; } }
+}
