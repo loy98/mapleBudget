@@ -1,6 +1,7 @@
 import { useState } from "react";
+import "./LogTab.css";
 import { TIERS } from "../lib/constants.js";
-import { fmtD, todayStr, curMonth, weekStartThu, uid, nowD } from "../lib/util.js";
+import { dateOf, fmtD, todayStr, curMonth, weekStartThu, uid, nowD } from "../lib/util.js";
 import { loadCalMode, saveCalMode, deleteLedgerEntry } from "../lib/storage.js";
 import { toast } from "../lib/toast.js";
 import { useLedgerDerived } from "./logtab/useLedgerDerived.js";
@@ -13,22 +14,21 @@ export { ItemSubRow, ItemSummary } from "./logtab/ItemTables.jsx";
 
 // 거래 기록 탭 — 뷰 상태를 소유하고 세 패널(통계·달력·입력)에 나눠준다.
 // 파생값 계산은 useLedgerDerived, 그리기는 각 패널이 맡는다.
-export default function LogTab({ ledger, setLedger, myItems, calc, tiers = TIERS, ruleHistory }) {
-  const [sub, setSub] = useState("view");
+export default function LogTab({ preview = false, startEntry = false, ledger, setLedger, myItems, calc, tiers = TIERS, ruleHistory }) {
+  const [sub, setSub] = useState(startEntry ? "entry" : "view");
   const [periodMode, setPeriodMode] = useState("w13");
   const [chartMode, setChartMode] = useState("line"); // 추세 차트: line | bars
   const [statMonth, setStatMonth] = useState(curMonth());
   const [statWeek, setStatWeek] = useState(() => fmtD(weekStartThu(nowD())));
-  const [calMode, setCalModeState] = useState(loadCalMode);
+  const [calMode, setCalModeState] = useState(preview ? "mvp" : loadCalMode);
   const [calCursor, setCalCursor] = useState(() => nowD());
   const [selectedDate, setSelectedDate] = useState(null);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [entryDate, setEntryDate] = useState(todayStr);
   const [openWeeks, setOpenWeeks] = useState({}); // 주차별 품목 내역 펼침 상태 (키: 주 시작일)
-  const [showItemSum, setShowItemSum] = useState(false);
 
   const toggleWeek = (wk) => setOpenWeeks((o) => ({ ...o, [wk]: !o[wk] }));
-  const setCalMode = (m) => { setCalModeState(m); saveCalMode(m); };
+  const setCalMode = (m) => { setCalModeState(m); if (!preview) saveCalMode(m); };
 
   // ----- 원장 조작 -----
   const patchEntry = (kind, id, patch) =>
@@ -44,34 +44,39 @@ export default function LogTab({ ledger, setLedger, myItems, calc, tiers = TIERS
     setLedger({ ...ledger, [kind]: [...ledger[kind], { id: uid(), date: d, ...snapFor(kind), ...base }] });
   };
 
-  const d = useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth, statWeek, ruleHistory });
+  const d = useLedgerDerived({ ledger, calc, tiers, myItems, periodMode, statMonth, statWeek, ruleHistory });
+
+  const empty = !Object.keys(d.days).length;
+  const calendar = (
+    <CalendarPanel
+      ledger={ledger} myItems={myItems} d={d}
+      calMode={calMode} setCalMode={setCalMode}
+      calCursor={calCursor} setCalCursor={setCalCursor}
+      selectedDate={selectedDate} setSelectedDate={setSelectedDate}
+      patchEntry={patchEntry} delEntry={delEntry} addEntryOn={addEntryOn}
+    />
+  );
+  const addButton = (
+    <button className="btn" onClick={() => setSub("entry")}>
+      {empty ? "첫 거래 입력" : "+ 거래 입력"}
+    </button>
+  );
 
   return (
-    <div>
-      <div className="subtabs">
-        <button className={"subtab" + (sub === "view" ? " on" : "")} onClick={() => setSub("view")}>달력 &amp; 통계</button>
-        <button className={"subtab" + (sub === "entry" ? " on" : "")} onClick={() => setSub("entry")}>거래 입력</button>
-      </div>
+    <div className="ledger-view">
+      {sub === "entry" && <button className="btn ghost" onClick={() => setSub("view")}>← 거래 기록 보기</button>}
       {sub === "view" && (
-        <div>
-          <StatsPanel
-            d={d} calc={calc} tiers={tiers}
-            periodMode={periodMode} setPeriodMode={setPeriodMode}
-            statMonth={statMonth} setStatMonth={setStatMonth}
-            statWeek={statWeek} setStatWeek={setStatWeek}
-            setCalCursor={setCalCursor} setCalMode={setCalMode}
-            chartMode={chartMode} setChartMode={setChartMode}
-            showItemSum={showItemSum} setShowItemSum={setShowItemSum}
-            openWeeks={openWeeks} toggleWeek={toggleWeek}
-          />
-          <CalendarPanel
-            ledger={ledger} calc={calc} myItems={myItems} d={d}
-            calMode={calMode} setCalMode={setCalMode}
-            calCursor={calCursor} setCalCursor={setCalCursor}
-            selectedDate={selectedDate} setSelectedDate={setSelectedDate}
-            patchEntry={patchEntry} delEntry={delEntry} addEntryOn={addEntryOn}
-          />
-        </div>
+        <StatsPanel
+          d={d} empty={empty} calc={calc} tiers={tiers} addButton={addButton}
+          periodMode={periodMode} setPeriodMode={(mode) => { setPeriodMode(mode); setSelectedDate(null); }}
+          statMonth={statMonth} setStatMonth={(v) => { setStatMonth(v); setSelectedDate(null); }}
+          statWeek={statWeek} setStatWeek={(v) => { setStatWeek(v); setSelectedDate(null); }}
+          setCalCursor={setCalCursor} setCalMode={setCalMode}
+          chartMode={chartMode} setChartMode={setChartMode}
+          openWeeks={openWeeks} toggleWeek={toggleWeek}
+        >
+          {calendar}
+        </StatsPanel>
       )}
 
       {sub === "entry" && (
@@ -79,12 +84,14 @@ export default function LogTab({ ledger, setLedger, myItems, calc, tiers = TIERS
           draft={draft} setDraft={setDraft} entryDate={entryDate} setEntryDate={setEntryDate}
           myItems={myItems} soldNames={d.soldNames}
           onCommit={(n, date) => {
+            if (!d.match(date)) setPeriodMode("all");
+            setCalCursor(dateOf(date));
             setSelectedDate(date);
             setSub("view");
             toast.success(date + "에 " + n + "건 저장되었습니다.");
           }}
           ledger={ledger} setLedger={setLedger}
-          snap={snap}
+          mileageR={d.env.mileageR({ date: entryDate || todayStr() })} snap={snap}
         />
       )}
     </div>

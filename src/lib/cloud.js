@@ -1,8 +1,9 @@
 import { supabase, cloudEnabled } from "./supabaseClient.js";
-import { clearAccountData, mergeDeleted, isDeleted, canonicalizeRows, canonicalizeMyItems, isItemDeleted } from "./storage.js";
+import { clearAccountData, getDataOwner, mergeDeleted, isDeleted, canonicalizeRows, canonicalizeMyItems, isItemDeleted } from "./storage.js";
 import { LEDGER_BUCKETS } from "./constants.js";
 import { hasSnapshot, uid } from "./util.js";
 import { ATTACH_MAX_FILES, attachmentPath } from "./feedback.js";
+import { createReconciler } from "./mergeChanges.js";
 
 export { cloudEnabled };
 
@@ -33,14 +34,14 @@ export function signInWithEmail(email) {
 // 다음 새로고침에서 빈 로컬이 클라우드와 병합돼 혼란을 준다(구현은 마커만 지워 이 문제가 있었다).
 // 데이터는 클라우드에 있으므로 재로그인하면 복원된다. 호출측이 성공 시 페이지를 리로드해 상태를 초기화한다.
 export async function signOut() {
-  const { error } = await supabase.auth.signOut();
+  const { error } = await supabase.auth.signOut({ scope: "local" });
   if (!error) clearAccountData();
   return { error };
 }
 
 // ===== 앱 공용 설정 (app_config 1행, 누구나 읽기) =====
-// 시세성 기본값(mesoRate/giftRatio/marketRatio·chargeMethods·defaultItems)을 DB에서 받아온다.
-// 실패/오프라인/게스트면 null → 호출부가 constants.js 값으로 폴백.
+// 시세성 기본값(mesoRate/giftCashQuote/marketRatio·chargeMethods·defaultItems)을 DB에서 받아온다.
+// 실패/오프라인이면 null → 호출부가 constants.js 값으로 폴백.
 export async function fetchAppConfig() {
   if (!supabase) return null;
   try {
@@ -49,31 +50,43 @@ export async function fetchAppConfig() {
       .select("config")
       .eq("id", 1)
       .maybeSingle();
-    if (error) { console.warn("[config] 앱 설정 로드 실패", error); return null; }
+    if (error) { console.warn("[config] 앱 설정 로드 실패"); return null; }
     return data?.config ?? null;
-  } catch (e) {
-    console.warn("[config] 앱 설정 로드 예외", e);
+  } catch {
+    console.warn("[config] 앱 설정 로드 예외");
     return null;
   }
 }
 
 // ===== 피드백 (feedback 테이블) =====
-// 게스트/로그인 모두 제출 가능. user_id 는 DB default(auth.uid())가 채우므로 클라이언트가 보내지 않는다.
+// 작성 시점의 사용자(게스트는 null)를 명시해 전송 중 세션이 바뀌면 INSERT 정책에서 차단한다.
 // 상태(status)·답변(reply)도 보내지 않는다 — DB 트리거가 덮어쓴다(위조 방지).
 // 반환: { error } — 성공이면 error=null. 클라우드 비활성이면 error에 사유를 담아 호출부가 안내.
-export async function submitFeedback({ message, category, email, attachments } = {}) {
+export async function submitFeedback({
+  expectedUserId = null,
+  message, category, email, attachments, emailConsent, transferConsent, attachmentConsent,
+} = {}) {
   if (!supabase) return { error: new Error("cloud-disabled") };
   const msg = String(message ?? "").trim();
   if (!msg) return { error: new Error("empty") };
   const row = {
+    user_id: expectedUserId,
     message: msg.slice(0, 4000),
     category: category ? String(category).slice(0, 40) : null,
-    email: email ? String(email).trim().slice(0, 200) : null,
-    user_agent: (typeof navigator !== "undefined" ? navigator.userAgent : "").slice(0, 500),
+    email: String(email ?? "").trim().slice(0, 200) || null,
     attachments: Array.isArray(attachments) ? attachments.slice(0, ATTACH_MAX_FILES) : [],
   };
+  // 이메일과 이미지는 해당 항목을 직접 선택한 경우에만 보낸다.
+  if ((row.email && (emailConsent !== true || transferConsent !== true)) ||
+      (row.attachments.length && attachmentConsent !== true)) {
+    return { error: new Error("consent-required") };
+  }
   const { error } = await supabase.from("feedback").insert(row);
+  if (error?.code === "42501") return { error: new Error("account-changed") };
   // DB 트리거(feedback_rate_limit)가 던지는 토큰을 안정적인 사유 코드로 바꿔 UI에 넘긴다.
+  if (error && String(error.message || "").includes("feedback_consent_required")) {
+    return { error: new Error("consent-required") };
+  }
   if (error && String(error.message || "").includes("feedback_rate_limited")) {
     return { error: new Error("rate-limited") };
   }
@@ -152,73 +165,92 @@ export async function fetchMyFeedback(limit = 50) {
 // Storage API 직접 업로드로 생긴, 어떤 문의에도 안 달린 고아 파일이 `<uid>/` 아래 남을 수 있다. 그것까지
 // 지우지 않으면 탈퇴 후에도 실물 이미지가 백엔드에 남아 "탈퇴 시 첨부 파기" 약속이 깨진다(Codex 지적).
 // RLS(fb_attach_select_own)로 어차피 본인 폴더만 보인다. `.emptyFolderPlaceholder` 같은 것도 함께 지운다.
+// 일시적인 오류만 한 번 더 시도한다. 계정 삭제 RPC 자체는 반복하지 않는다.
+async function storageRequest(request) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await request();
+      if (!result.error) return result;
+    } catch { /* 마지막 실패는 호출부에서 정리 지연으로 표시한다. */ }
+  }
+  return null;
+}
+
 async function listOwnAttachmentPaths(userId) {
-  if (!userId || !supabase) return [];
+  if (!userId) return { paths: [], incomplete: true };
   const paths = [];
   const pageSize = 100;
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await supabase.storage
+    const page = await storageRequest(() => supabase.storage
       .from(ATTACH_BUCKET)
-      .list(userId, { limit: pageSize, offset });
-    if (error || !Array.isArray(data)) break;
-    for (const o of data) {
+      .list(userId, { limit: pageSize, offset }));
+    if (!Array.isArray(page?.data)) return { paths, incomplete: true };
+    for (const o of page.data) {
       if (o && typeof o.name === "string") paths.push(`${userId}/${o.name}`);
     }
-    if (data.length < pageSize) break; // 마지막 페이지
+    if (page.data.length < pageSize) break;
   }
-  return paths;
+  return { paths, incomplete: false };
 }
 
 // ===== 계정 삭제(탈퇴) =====
-// 서버의 delete_account() RPC 가 지운다: user_data(동기화 데이터) + auth 계정.
-// 피드백은 **내용을 남기고** 작성자·회신 이메일·첨부 참조를 지운다(방침: 접수일로부터 1년 보관).
-//
-// 인자가 없다 — 대상은 언제나 JWT 의 본인이다. 남의 계정을 지정할 방법이 아예 없다.
-//
-// **순서가 핵심이다: 되돌릴 수 없는 쪽(RPC)이 먼저다.**
-// 첨부 파일을 먼저 지우고 RPC 가 실패하면(네트워크) **파일만 사라지고 계정은 남는다** —
-// 사용자는 "삭제 실패"를 보는데 데이터는 이미 없다(Codex 2차 지적).
-// 그래서 RPC 로 계정 삭제를 확정한 뒤, 그 다음에 실물 파일을 지운다.
-//
-// 파일을 SQL 로 못 지우는 이유: storage.objects 행을 지워도 **실물 파일은 백엔드에 남는다.**
-// 지우려면 Storage API 를 불러야 하고, 그건 클라이언트만 할 수 있다(service key 는 브라우저에 못 둔다).
-// RPC 가 끝난 뒤에도 이 탭의 JWT 는 유효하므로(서명된 토큰) 삭제 정책을 그대로 통과한다.
-//
-// 파일 삭제가 실패하면 `owner is null` 인 고아 객체가 남는다 — 운영자가 청소 쿼리로 찾을 수 있다
-// (docs/setup-feedback-account.md). 계정과 참조는 이미 사라졌으므로 탈퇴 자체는 성공으로 본다.
-//
-// 성공하면 이 기기의 로컬 데이터도 지우고(공용 브라우저), 세션을 끊는다.
-// signOut 이 실패해도 계정은 이미 서버에서 사라졌으므로 성공으로 본다 — 남은 토큰은 무효다.
-export async function deleteAccount() {
+// delete_account()는 동기화 데이터와 계정을 삭제하고 문의 작성자와 연락처를 비운다.
+// 먼저 파일 목록을 확보하고 RPC 성공 후 Storage API로 파일을 지운다.
+// RPC 실패 시 기존 문의와 첨부가 모두 남아야 한다. 실물 파일 정리에 실패하면 운영자가
+// docs/setup-feedback-account.md의 절차로 확인할 수 있도록 cleanupPending을 반환한다.
+export async function deleteAccount(expectedUserId, currentUserId = () => expectedUserId) {
   if (!supabase) return { error: new Error("cloud-disabled") };
 
-  // 지울 파일 목록을 **먼저 모아 둔다.** RPC 가 끝나면 attachments 가 비워지고 세션도 곧 무효화된다.
+  const accountChanged = () => ({ error: new Error("account-changed") });
+  // 화면에서 확인한 계정으로만 진행한다. 첨부 목록을 읽는 동안 다른 탭에서 계정이 바뀔 수 있다.
+  if (!expectedUserId || currentUserId() !== expectedUserId) return accountChanged();
+  const initial = await supabase.auth.getUser();
+  if (initial.error || initial.data?.user?.id !== expectedUserId) return accountChanged();
+
   // feedback.attachments 만 보지 않고 내 폴더(`<uid>/`) 전체를 열거한다 — 문의에 안 달린 고아 파일까지 파기한다.
   // 읽기 실패는 치명적이지 않다(고아 파일이 남을 뿐, RPC 가 owner=null 로 만들어 운영자가 찾을 수 있다) → 탈퇴를 막지 않는다.
   let paths = [];
+  let cleanupPending = true;
   try {
-    const { data: u } = await supabase.auth.getUser();
-    paths = await listOwnAttachmentPaths(u?.user?.id ?? null);
-  } catch (e) {
-    console.warn("[account] 첨부 목록을 읽지 못했다 — 파일이 남을 수 있다", e);
+    const list = await listOwnAttachmentPaths(expectedUserId);
+    paths = list.paths;
+    cleanupPending = list.incomplete;
+  } catch {
+    console.warn("[account] 첨부 목록을 읽지 못했습니다.");
   }
 
+  const confirmed = await supabase.auth.getSession();
+  if (confirmed.error || confirmed.data?.session?.user?.id !== expectedUserId || currentUserId() !== expectedUserId) {
+    return accountChanged();
+  }
   const { error } = await supabase.rpc("delete_account");
   if (error) return { error }; // 아직 아무것도 지우지 않았다 → 다시 시도하면 된다
 
   // 계정은 사라졌다. 여기부터의 실패는 탈퇴를 되돌리지 않는다(고아 파일만 남는다).
-  if (paths.length) {
-    try {
-      const { error: rmErr } = await supabase.storage.from(ATTACH_BUCKET).remove(paths);
-      if (rmErr) console.warn("[account] 첨부 파일 삭제 실패 — 고아 파일이 남았다", rmErr);
-    } catch (e) {
-      console.warn("[account] 첨부 파일 삭제 예외 — 고아 파일이 남았다", e);
-    }
+  // Storage의 삭제 요청 한도는 한 번에 1,000개다. 한 묶음이 실패해도 나머지는 정리한다.
+  const batchSize = 1000;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    const batch = paths.slice(i, i + batchSize);
+    const result = await storageRequest(() => supabase.storage.from(ATTACH_BUCKET).remove(batch));
+    if (!result || (Array.isArray(result.data) && result.data.length < batch.length)) cleanupPending = true;
   }
+  if (cleanupPending) console.warn("[account] 탈퇴 후 첨부 정리를 확인하지 못했습니다.");
 
-  try { await supabase.auth.signOut(); } catch { /* 계정은 이미 없다 */ }
+  // RPC 이후에는 삭제한 계정을 서버에서 조회할 수 없다. 지금 열린 세션과 캐시 소유자를 확인한다.
+  const belongsToAnother = () => {
+    const owner = getDataOwner();
+    const active = currentUserId();
+    return (owner && owner !== expectedUserId) || (active && active !== expectedUserId);
+  };
+  const switched = { error: null, cleanupPending, accountChanged: true };
+  const live = await supabase.auth.getSession().catch(() => null);
+  if (live?.error || live?.data?.session?.user?.id !== expectedUserId || belongsToAnother()) return switched;
+  try { await supabase.auth.signOut({ scope: "local" }); } catch { /* 계정은 이미 없다 */ }
+  const after = await supabase.auth.getSession().catch(() => null);
+  const nextId = after?.data?.session?.user?.id;
+  if (!after || after.error || (nextId && nextId !== expectedUserId) || belongsToAnother()) return switched;
   clearAccountData();
-  return { error: null };
+  return { error: null, cleanupPending };
 }
 
 // ===== 데이터 (user_data 1행) =====
@@ -279,24 +311,28 @@ export async function writeUserData(userId, snap, expectedUpdatedAt) {
 //  · 업로드 충돌 → 이 탭(사용자가 방금 편집한 값을 잃으면 안 된다)
 //  · 최초 로그인 → 클라우드(calc 와 같은 기준)
 // 순서는 loser 를 먼저 깔고 winner 로 덮는다 → 양쪽 추가분이 모두 남고, 표시 순서도 안정적이다.
-export function mergeMyItems(loser, winner, deleted, ceiling = null) {
+export function mergeMyItems(loser, winner, deleted, ceiling = null, reconcile) {
   const map = new Map();
-  canonicalizeMyItems(loser).forEach((x) => map.set(x.id, x));
-  canonicalizeMyItems(winner).forEach((x) => map.set(x.id, x));
-  // 표식보다 나중에 추가된 아이템은 살아남는다 — 지웠다가 다시 넣은 것이다(isItemDeleted 참고).
-  return [...map.values()].filter((x) => !isItemDeleted(deleted, x, ceiling));
+  // 이전 세대의 같은 id가 재등록한 행을 가리지 않게 양쪽을 먼저 걸러 낸다.
+  for (const row of canonicalizeMyItems(loser)) {
+    if (!isItemDeleted(deleted, row, ceiling)) map.set(row.id, row);
+  }
+  for (const row of canonicalizeMyItems(winner)) {
+    if (isItemDeleted(deleted, row, ceiling)) continue;
+    const other = map.get(row.id);
+    map.set(row.id, other && reconcile ? reconcile(row, other) : row);
+  }
+  return [...map.values()];
 }
 
-// 업로드 충돌 시의 병합 규칙.
-// calc = 지금 이 탭의 값이 이긴다(사용자가 방금 편집한 것). 스칼라 묶음이라 last-writer-wins 로 충분하다.
-// ledger/my_items = 합집합 + tombstone 차감. 손실도 부활도 없어야 하므로 진짜 병합이 필요하다.
-export function mergeForUpload(localSnap, cloud, clientNow = Date.now()) {
+// 기준본이 있는 업로드는 양쪽에서 바뀐 필드를 비교한다. 기준본 없이 호출하면 종전 우선순위를 유지한다.
+export function mergeForUpload(localSnap, cloud, clientNow = Date.now(), options) {
   const t = tombstoneClock(cloud, clientNow);
-  const ledger = mergeLedger(localSnap.ledger, cloud ? cloud.ledger : {}, t.now, t.ceiling);
+  const reconcile = options && createReconciler(options.base, options);
+  const ledger = mergeLedger(localSnap.ledger, cloud?.ledger, t.now, t.ceiling, reconcile?.entry);
   return {
-    calc: localSnap.calc,
-    // 같은 id 면 이 탭이 이긴다 — 방금 고친 캐시가·아이콘을 서버의 옛 값으로 되돌리지 않는다.
-    my_items: mergeMyItems(cloud ? cloud.my_items : [], localSnap.my_items, ledger.deleted, t.ceiling),
+    calc: reconcile ? reconcile.calc(localSnap.calc, cloud?.calc) : localSnap.calc,
+    my_items: mergeMyItems(cloud?.my_items, localSnap.my_items, ledger.deleted, t.ceiling, reconcile?.item),
     ledger,
   };
 }
@@ -376,7 +412,7 @@ function keepSnapshots(prev, next) {
   return out;
 }
 
-export function mergeLedger(a = {}, b = {}, now = null, ceiling = now) {
+export function mergeLedger(a = {}, b = {}, now = null, ceiling = now, reconcile) {
   const out = {};
   // 양쪽 행을 먼저 **정규 형태**로 만든다(날짜 zero-pad → 파생값 → id 부여).
   //  · 클라우드 행은 정규화를 거치지 않고 여기로 들어온다. 예전에는 id 없는 행이 `if (x && x.id)` 에
@@ -389,13 +425,14 @@ export function mergeLedger(a = {}, b = {}, now = null, ceiling = now) {
     const map = new Map();
     // 클라우드 행이 malformed(버킷이 배열 아님)여도 병합이 던지지 않아야 한다 — 던지면 로그인 자체가 실패한다.
     canonicalizeRows(k, a && a[k]).forEach((x) => { map.set(x.id, x); });
-    // 같은 id면 클라우드(b) 우선. 항목별 타임스탬프가 없어 정밀 비교는 불가(알려진 한계).
-    // 서로 다른 id는 모두 보존되므로 '거래가 사라지는' 손실은 없음.
+    // 기준본이 없는 최초 병합에서는 같은 id면 클라우드(b) 우선.
     canonicalizeRows(k, b && b[k]).forEach((x) => {
       // 예외: 요율 스냅샷(_fee/_effD)은 '그때 그랬다'는 불변의 사실이다. 한쪽에만 있으면 살린다.
       // (스냅샷 없이 만든 구버전 클라이언트의 행이 스냅샷 있는 행을 덮어써 요율이 소실되는 것을 막는다.)
       const prev = map.get(x.id);
-      map.set(x.id, prev ? keepSnapshots(prev, x) : x);
+      if (isDeleted(deleted, x.id)) return;
+      const merged = prev && reconcile ? reconcile(k, prev, x) : x;
+      map.set(x.id, prev ? keepSnapshots(prev, keepSnapshots(x, merged)) : x);
     });
     // 삭제 우선: 한쪽이 지우고 다른 쪽이 수정했어도 되살리지 않는다.
     out[k] = [...map.values()].filter((x) => !isDeleted(deleted, x.id));

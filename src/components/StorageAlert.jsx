@@ -4,14 +4,14 @@ import { getStorageIssues, onStorageIssue, exportAll, corruptSlots } from "../li
 // 저장소 문제를 사용자에게 알린다. 이전에는 손상·쿼터 초과가 조용히 삼켜져서,
 // 화면에는 데이터가 보이는데 새로고침하면 사라지는 상황을 사용자가 알 방법이 없었다.
 // 모듈 스코프 컴포넌트(리마운트 방지 규칙 준수).
-export default function StorageAlert() {
+export default function StorageAlert({ onExport = exportAll }) {
   const [issues, setIssues] = useState(getStorageIssues);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(null);
 
   useEffect(() => onStorageIssue(setIssues), []);
 
   const hasCorrupt = issues.corruptKeys.length > 0;
-  if (dismissed || (!hasCorrupt && !issues.quotaHit)) return null;
+  if (dismissed === issues || (!hasCorrupt && !issues.quotaHit)) return null;
 
   const unbacked = issues.unbackedKeys.length > 0;
 
@@ -37,13 +37,13 @@ export default function StorageAlert() {
         {issues.quotaHit && (
           <p>
             <b>브라우저 저장 공간이 가득 찼습니다.</b> 변경사항이 이 기기에 저장되지 않고 있어요.
-            로그인하면 클라우드에 보관되고, 그렇지 않으면 새로고침 시 사라집니다.
+            새로고침하기 전에 현재 데이터를 백업해 주세요.
           </p>
         )}
       </div>
       <div className="sa-actions">
-        <button className="btn sm" onClick={exportAll}>데이터 내보내기 (백업)</button>
-        <button className="btn ghost sm" onClick={() => setDismissed(true)}>닫기</button>
+        <button className="btn sm" onClick={onExport}>데이터 내보내기 (백업)</button>
+        <button className="btn ghost sm" onClick={() => setDismissed(issues)}>닫기</button>
       </div>
     </div>
   );

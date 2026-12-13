@@ -7,15 +7,31 @@ export const TIERS = [
   { name: "골드", amt: 600000 },
   { name: "다이아", amt: 900000 },
   { name: "레드", amt: 1500000 },
-  { name: "블랙", amt: 3000000 },
+  { name: "블랙", amt: 2500000 },
 ];
+
+// 넥슨 현대카드 Edition2 넥슨팩. 전월 30만원 충족 시 넥슨 게임 월 2만P까지.
+// https://card.nexon.com/apply/nx
+const NEXON_CARD = { name: "넥슨 현대카드", benefit: "points", cardId: "ed2-pack", eligible: true, rate: 10, limit: 200000 };
+
+// 원격 프리셋과 이전 저장본 모두 구분 값이 없었다. 한도를 직접 바꾼 행은 보존한다.
+export function normalizeCharge(row) {
+  if (!row || row.cardId || (row.benefit && row.benefit !== "points")) return row;
+  if (row.name === "넥슨카드 (할인몰)") return { ...row, name: "넥슨캐시 (할인 구매)" };
+  if (row.name === "컬쳐랜드 상품권") return { ...row, name: "문화상품권" };
+  if (typeof row.name === "string" && /^넥슨\s*(현대)?카드$/.test(row.name.trim())) {
+    const oldDefault = +row.rate === 10 && (+row.limit === 200000 || (!row.benefit && !+row.limit));
+    return oldDefault ? { ...row, ...NEXON_CARD } : { ...row, benefit: "points", cardId: "custom" };
+  }
+  return row;
+}
 
 export const CHARGE_METHODS = [
   { name: "정가 (할인 없음)", rate: 0, limit: 0 },
-  { name: "컬쳐랜드 상품권", rate: 7, limit: 200000 },
+  { name: "문화상품권", rate: 7, limit: 200000 },
   { name: "도서문화상품권", rate: 7, limit: 200000 },
-  { name: "넥슨카드 (할인몰)", rate: 5.6, limit: 0 },
-  { name: "넥슨 현대카드", rate: 10, limit: 0 },
+  { name: "넥슨캐시 (할인 구매)", rate: 5.6, limit: 0 },
+  NEXON_CARD,
   { name: "직접 입력", rate: 0, limit: 0 },
 ];
 
@@ -36,33 +52,12 @@ export const ITEM_CAT_IDS = ITEM_CATS.map((c) => c.id);
 // DB/구 데이터에서 온 cat 은 신뢰하지 않는다. 아는 값이 아니면 "기타".
 export const itemCat = (v) => (ITEM_CAT_IDS.includes(v) ? v : "etc");
 
-// 새 사용자의 '자주 쓰는 아이템' 기본 목록. app_config.defaultItems 가 있으면 그것이 이긴다(이건 폴백).
-//
-// **여기 숫자가 틀리면 계산기 전체가 조용히 틀린 답을 낸다.** 근거 없는 값을 추측으로 채우지 말 것.
-// 넥슨은 상시 판매가를 공개 웹으로 내놓지 않아, 판매 공지에 가격이 적힌 것만 '공식'으로 확인된다.
-//
-// 2026-07 조사 결과:
-//   [공식 고지] 원더베리 5,400 · 마일리지 불가 (sale/428) — 3,900/마일리지 가능으로 잘못돼 있었다.
-//              마일리지 불가는 사용자가 게임에서 재확인해 줬다.
-//   [공식 고지] 루나 크리스탈 3,900 (sale/428)
-//   [공식 고지] 로얄 헤어 5,500 / 로얄 성형외과 3,500 · 마일리지 30% (CashShop/360)
-//   [공식 고지] 프리미엄 헤어 5,500 / 프리미엄 성형 3,500 (sale/398) — 성형이 5,500 으로 잘못돼 있었다
-//   [커뮤니티] 플래티넘 카르마의 가위 5,900 — 사용자가 게임 내 캐시샵에서 확인
-//   [커뮤니티] 컬러링 프리즘 5,900 · 체인지 로얄 헤어/성형 5,500/3,500 · 로얄 스타일 쿠폰 개당 2,200
-//
-// 랜덤박스류(원더베리·루나 크리스탈·로얄 스타일·플래티넘 애플)는 마일리지를 쓸 수 없다 → mAllowed: false.
-// 이걸 true 로 두면 계산기가 있지도 않은 30% 절감을 반영해 실비용을 과소평가한다.
-//
-// 아래 목록의 아이템은 모두 **경매장에 올라간다**(사용자 확인). 되팔 수 없는 아이템은 넣지 않는다 —
-// 되팔기를 전제로 한 계산이 성립하지 않는다. 골드 애플은 사용자 요청으로 제외.
-//
-// `name` 은 아이템의 정체성이다(id 가 이름에서 유도되고, 거래 원장의 품목 통계도 이름으로 매칭한다)
-// → **함부로 바꾸지 말 것.** 이름을 바꾸면 과거 거래와의 연결이 끊긴다.
-// `cat` 은 ITEM_CATS 의 id. 없으면 itemCat() 이 "etc" 로 떨어뜨린다.
-export const DEFAULT_ITEMS = [
+// 2026년 7월 배포 목록. 이름은 거래 원장의 매칭 키로 유지한다.
+// mAllowed는 구버전 거래와 과거 복사본 판정에만 사용한다.
+export const CATALOG_JULY_2026 = [
   // --- 카르마 ---
   { name: "플래티넘 카르마의 가위", cash: 5900, mAllowed: true, icon: "✂️", cat: "karma" },
-  // --- 헤어·성형(마일리지 30% 가 먹혀 실질 단가가 낮다) ---
+  // --- 헤어·성형 ---
   { name: "프리미엄 헤어 쿠폰", cash: 5500, mAllowed: true, icon: "💇", cat: "beauty" },
   { name: "프리미엄 성형 쿠폰", cash: 3500, mAllowed: true, icon: "💄", cat: "beauty" },
   { name: "로얄 헤어 쿠폰", cash: 5500, mAllowed: true, icon: "💇", cat: "beauty" },
@@ -78,7 +73,7 @@ export const DEFAULT_ITEMS = [
   { name: "원더베리", cash: 5400, mAllowed: false, icon: "🫐", cat: "pet" },
   { name: "루나 크리스탈", cash: 3900, mAllowed: false, icon: "🌙", cat: "pet" },
   { name: "프리미엄 생명의 물", cash: 1800, mAllowed: true, icon: "💧", cat: "pet" },
-  // --- 코디·스타일(랜덤박스라 마일리지 불가) ---
+  // --- 코디·스타일 ---
   { name: "로얄 스타일 쿠폰", cash: 2200, mAllowed: false, icon: "🎀", cat: "style" },
   { name: "로얄 스타일 쿠폰 10개", cash: 22000, mAllowed: false, icon: "🎀", cat: "style" },
   { name: "로얄 스타일 쿠폰 20개", cash: 44000, mAllowed: false, icon: "🎀", cat: "style" },
@@ -88,6 +83,19 @@ export const DEFAULT_ITEMS = [
   // --- 기타 ---
   { name: "미라클 서큘레이터", cash: 1900, mAllowed: true, icon: "🔄", cat: "etc" },
   { name: "확성기", cash: 990, mAllowed: true, icon: "📢", cat: "etc" },
+];
+
+// 공식 판매가와 묶음 단위의 근거는 docs/cash-shop-2026-12.md 참고.
+export const DEFAULT_ITEMS = [
+  ...CATALOG_JULY_2026,
+  { name: "원더베리 11개", cash: 54000, mAllowed: false, icon: "🫐", cat: "pet" },
+  { name: "프리미엄 마스터피스", cash: 1900, mAllowed: false, icon: "🧵", cat: "style" },
+  { name: "초이스 헤어 쿠폰", cash: 3500, mAllowed: true, icon: "💇", cat: "beauty" },
+  { name: "초이스 성형 쿠폰", cash: 2500, mAllowed: true, icon: "💄", cat: "beauty" },
+  { name: "컬러링 프리즘 프로", cash: 25000, mAllowed: true, icon: "🎨", cat: "style" },
+  { name: "무기 이펙트 프리즘", cash: 15000, mAllowed: true, icon: "🌈", cat: "style" },
+  { name: "추가옵션 전승 스크롤", cash: 49000, mAllowed: false, icon: "📜", cat: "etc" },
+  { name: "잠재능력 전승 스크롤", cash: 99000, mAllowed: false, icon: "📜", cat: "etc" },
 ];
 
 // ===== 아이콘 이미지 호스트 allowlist (B-8) =====
@@ -165,7 +173,7 @@ export const TOMBSTONE_MAX = 2000;
 // 시세가 아니라 넥슨이 정하는 '규칙'이라 사용자가 편집하지 않는다. 따라서 settings(사용자 소유)가 아니라
 // 순수 함수의 인자로 흘려보낸다 — 전역 상태를 읽지 않으므로 computeCalc/estGrade 는 순수하게 남는다.
 // app_config.config.rules 로 덮어쓸 수 있고(재배포 없이 대응), fetch 실패·malformed 면 아래 기본값.
-//   feeMvp  : MVP 브론즈 이상 또는 프리미엄 PC방일 때 경매장 수수료(%)
+//   feeMvp  : MVP 실버 이상 또는 프리미엄 PC방일 때 경매장 수수료(%)
 //   feeBase : 그 외 경매장 수수료(%)
 //   mileageAccrual : 넥슨캐시 결제액 대비 마일리지 적립률(0~1)
 //   mileageRate    : 아이템 가격 중 마일리지로 결제 가능한 비율(%). 넥슨이 정하는 상한이며
@@ -175,9 +183,20 @@ export const TOMBSTONE_MAX = 2000;
 export const DEFAULT_RULES = {
   feeMvp: 3,
   feeBase: 5,
-  mileageAccrual: MILEAGE_ACCRUAL,
-  mileageRate: 30,
+  mileageAccrual: 0,
+  mileageRate: 0,
+  creditAccrual: 0.05,
   tiers: TIERS,
+};
+
+export const CREDIT_START = "2026-09-17";
+export const MILEAGE_END = "2026-11-19";
+const LEGACY_RULES = {
+  ...DEFAULT_RULES,
+  tiers: TIERS.map((tier) => tier.name === "블랙" ? { ...tier, amt: 3000000 } : tier),
+  mileageRate: 30,
+  mileageAccrual: MILEAGE_ACCRUAL,
+  creditAccrual: 0,
 };
 
 // DB에서 온 rules 는 신뢰하지 않는다. 항목별로 검증해 통과한 것만 기본값 위에 얹는다.
@@ -186,11 +205,12 @@ export const DEFAULT_RULES = {
 const posNum = (v, max) => typeof v === "number" && isFinite(v) && !Object.is(v, -0) && v >= 0 && v <= max;
 
 // 한 벌의 규칙을 기본값 위에 얹는다(발효일은 여기서 다루지 않는다).
-function resolveOne(cfg) {
-  const r = { ...DEFAULT_RULES };
+function resolveOne(cfg, base) {
+  const r = { ...base };
   if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return r;
   if (posNum(cfg.feeMvp, 100)) r.feeMvp = cfg.feeMvp;
   if (posNum(cfg.feeBase, 100)) r.feeBase = cfg.feeBase;
+  if (posNum(cfg.creditAccrual, 1)) r.creditAccrual = cfg.creditAccrual;
   if (posNum(cfg.mileageAccrual, 1)) r.mileageAccrual = cfg.mileageAccrual;
   // 100% 는 buildPlan 의 achM = cash*(1-mileageR) 를 0으로 만들어 NaN/Infinity 를 유발한다 → 배제.
   if (posNum(cfg.mileageRate, 100) && cfg.mileageRate < 100) r.mileageRate = cfg.mileageRate;
@@ -221,21 +241,31 @@ const isDateStr = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const nowStr = () => tzDateStr();
 
 export function resolveRuleHistory(cfgRules, today = nowStr()) {
-  if (!Array.isArray(cfgRules)) return [{ effectiveFrom: EPOCH, ...resolveOne(cfgRules) }];
-  const entries = cfgRules
-    .filter((e) => e && typeof e === "object" && !Array.isArray(e))
-    .map((e) => ({ effectiveFrom: isDateStr(e.effectiveFrom) ? e.effectiveFrom : EPOCH, ...resolveOne(e) }))
-    .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? -1 : a.effectiveFrom > b.effectiveFrom ? 1 : 0));
-  if (!entries.length) return [{ effectiveFrom: EPOCH, ...DEFAULT_RULES }];
-  // 가장 이른 항목을 EPOCH 로 내려 '그 이전 거래'도 규칙을 갖게 한다(빈 구간 방지).
-  // 운영자는 이력을 자신이 아는 가장 오래된 규칙부터 쓰므로, 그게 그 이전 시기의 최선의 추정이다.
-  //
-  // 단, **이미 발효한 규칙일 때만** 내린다. 미래 발효 규칙만 있는 이력(예: [{effectiveFrom:"2030-01-01"}])을
-  // 내리면 아직 오지 않은 규칙이 지금·과거에 소급 적용된다 — '발효일 이후부터'가 무의미해진다.
-  // 그 경우 EPOCH~발효일 구간은 코드 기본값이 메운다.
-  if (entries[0].effectiveFrom <= today) entries[0] = { ...entries[0], effectiveFrom: EPOCH };
-  else entries.unshift({ effectiveFrom: EPOCH, ...DEFAULT_RULES });
-  return entries;
+  // 기존 단일 DB 설정은 개편 전 값이다. 공식 변경은 발효일부터 해당 필드에만 적용한다.
+  // 운영자가 이후 날짜의 설정을 추가하면 그 날짜부터 새 설정을 우선한다.
+  const configs = (Array.isArray(cfgRules) ? cfgRules : [cfgRules])
+    .filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry))
+    .map((entry) => ({ date: isDateStr(entry.effectiveFrom) ? entry.effectiveFrom : EPOCH, entry }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (configs.length && configs[0].date <= today && configs[0].date < CREDIT_START) {
+    configs[0].date = EPOCH;
+  }
+  const dates = [...new Set([EPOCH, CREDIT_START, MILEAGE_END, ...configs.map((c) => c.date)])].sort();
+  let current = LEGACY_RULES;
+  return dates.map((date) => {
+    if (date === CREDIT_START) {
+      const tiers = current.tiers === LEGACY_RULES.tiers ? TIERS :
+        current.tiers.map((tier) => tier.name === "블랙" && tier.amt === 3000000 ? { ...tier, amt: 2500000 } : tier);
+      current = { ...current, tiers, creditAccrual: 0.05, mileageAccrual: 0 };
+    }
+    if (date === MILEAGE_END) current = { ...current, mileageRate: 0 };
+    const baseline = date < CREDIT_START ? LEGACY_RULES :
+      date < MILEAGE_END ? { ...DEFAULT_RULES, mileageRate: 30 } : DEFAULT_RULES;
+    for (const config of configs) {
+      if (config.date === date) current = resolveOne(config.entry, baseline);
+    }
+    return { effectiveFrom: date, ...current };
+  });
 }
 
 // 그 날짜에 유효한 규칙. history 는 발효일 오름차순.
@@ -254,26 +284,36 @@ export function resolveRules(cfgRules, today = nowStr()) {
 
 export const SPLITS = [
   { label: "한 번에", n: 1, span: 1 },
-  { label: "2회 분할 (2개월)", n: 2, span: 2 },
-  { label: "3회 분할 (3개월)", n: 3, span: 3 },
-  { label: "격주 (7회·3개월)", n: 7, span: 3 },
-  { label: "매주 (13회·3개월)", n: 13, span: 3 },
+  { label: "매달 (2회)", n: 2, span: 2 },
+  { label: "매달 (3회)", n: 3, span: 3 },
+  { label: "격주 (7회)", n: 7, span: 3 },
+  { label: "매주 (13회)", n: 13, span: 3 },
 ];
 
 export const WD_MVP = ["목", "금", "토", "일", "월", "화", "수"];
 export const WD_SUN = ["일", "월", "화", "수", "목", "금", "토"];
 
+// 구 운영 설정이 강제로 배포한 한 쌍에만 적용한다. 임의의 사용자 시세는 숫자 크기로 단위를 추측하지 않는다.
+export function legacyMarketDefaults(values) {
+  return values.giftMode == null && values.giftCashQuote == null &&
+    +values.giftRatio === 7200 && +values.marketRatio === 2650;
+}
+
 // 기본 설정값
 export const DEFAULT_SETTINGS = {
-  mesoRate: 3000,
-  giftRatio: 8000,
-  marketRatio: 7500,
+  chargeVersion: 2,
+  includeCredit: true,
+  creditBalance: "", creditCash: "", creditQuotes: {},
+  mesoRate: 1800,
+  giftCashQuote: 7200, // 1만 캐시당 받는 원
+  marketRatio: 1e8 / 2650,
   mvpGrade: "0",
   pcRoom: "0",
   // mileageRate 는 넥슨 규칙이므로 여기 없다 → DEFAULT_RULES.mileageRate (app_config 로 덮어씀).
   // 구 저장본에 남아 있어도 parseCalcState 가 DEFAULT_SETTINGS 키만 복사하므로 무시된다.
   milAvail: 30000,
   milCap: 50000,
+  goalVersion: 2,
   tierSel: "4",
   tierAmt: 1500000,
   curAchieved: 0,
@@ -284,9 +324,10 @@ export const DEFAULT_SETTINGS = {
   // 0원이 박혀 있어 계산기를 시험해 볼 수가 없다. 기록이 쌓이면 UI 가 전환을 안내한다.
   curSource: "manual",
   months: "0",
+  splitAmounts: null, // null이면 균등 분할, 직접 입력하면 회차별 캐시 배열
 };
 
-export const DEFAULT_CHARGES = [{ name: "넥슨 현대카드", rate: 10, limit: 0 }];
+export const DEFAULT_CHARGES = CHARGE_METHODS.slice(1, 5);
 export const DEFAULT_CALC_ITEMS = [
   { name: "플래티넘 카르마의 가위", cash: 5900, sell: "", mAllowed: true, mil: false },
 ];

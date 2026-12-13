@@ -1,12 +1,13 @@
+import { stockName } from "../../lib/creditShop.js";
 import { useMemo } from "react";
 import { WINDOW_WEEKS, rulesAt } from "../../lib/constants.js";
 import { mmdd, fmtD, todayStr, curMonth, addDays, start13, weekStartThu, hasSnapshot, nowD, dateOf } from "../../lib/util.js";
-import { weeklyAch, cumNow, ledgerStats, dayInfo, mesoWeeks, weeklyItems, itemSummary } from "../../lib/ledger.js";
+import { weeklyAch, currentMvp, nextGradeDrop, ledgerStats, dayInfo, mesoWeeks, weeklyItems, itemSummary } from "../../lib/ledger.js";
 
 // LogTab 의 파생값 전부를 한 곳에 모은다. 원장·계산기 값에서 나오는 순수 파생이라
 // 렌더 로직과 섞여 있을 이유가 없고, 섞여 있으면 useMemo 의존성 실수가 눈에 띄지 않는다.
 // 반환값은 LogTab 이 각 패널에 나눠 넘긴다.
-export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth, statWeek, ruleHistory }) {
+export function useLedgerDerived({ ledger, calc, tiers, myItems, periodMode, statMonth, statWeek, ruleHistory }) {
   // ===== 거래별 요율 (B-5) =====
   // 과거 거래를 '현재 설정'으로 계산하면 사용자가 설정을 바꿀 때 과거 기록이 조용히 변한다.
   //  · mileageR : 거래일에 유효한 넥슨 규칙. 사용자가 못 바꾸므로 스냅샷이 필요 없다.
@@ -16,6 +17,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
   // 스냅샷 값이 유효할 때만 인정한다. malformed(문자열·NaN·범위 밖)면 '스냅샷 없음'으로 취급해
   // 현재 설정으로 폴백한다 — 조용히 '수수료 0%'가 되어 틀린 금액을 내는 것보다 낫다.
   const env = useMemo(() => ({
+    creditRate: (b) => rulesAt(ruleHistory, b.date).creditAccrual,
     mileageR: (b) => (rulesAt(ruleHistory, b && b.date).mileageRate || 0) / 100,
     fee: (sl) => (sl && hasSnapshot(sl._fee) ? sl._fee : calc.f),
     effD: (b) => (b && hasSnapshot(b._effD) ? b._effD : calc.effD),
@@ -27,6 +29,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
     [ledger.buys, ledger.sells]
   );
 
+  const today = todayStr();
   const match = useMemo(() => {
     if (periodMode === "all") return () => true;
     if (periodMode === "month") { const m = statMonth || curMonth(); return (dt) => (dt || "").indexOf(m) === 0; }
@@ -35,20 +38,18 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
       const we = fmtD(addDays(dateOf(statWeek), 6));
       return (dt) => (dt || "") >= ws && (dt || "") <= we;
     }
-    // 상한도 둔다. cumNow 는 13주(마지막 수요일)까지만 더하므로, 상한이 없으면 미래 날짜 거래가
-    // '총 과금(st.ach)'에는 잡히고 '13주 누적(cum)'에는 안 잡혀 같은 화면의 두 숫자가 어긋난다.
     const s = fmtD(start13());
-    const e = fmtD(addDays(start13(), WINDOW_WEEKS * 7 - 1));
-    return (dt) => (dt || "") >= s && (dt || "") <= e;
-  }, [periodMode, statMonth, statWeek]);
+    return (dt) => (dt || "") >= s && (dt || "") <= today;
+  }, [periodMode, statMonth, statWeek, today]);
 
   const st = useMemo(() => ledgerStats(ledger, match, env), [ledger, match, env]);
-  const cum = useMemo(() => cumNow(ledger, env.mileageR), [ledger, env]);
+  const mvp = useMemo(() => currentMvp(ledger, env.mileageR, ruleHistory, dateOf(today)), [ledger, env, ruleHistory, today]);
+  const cum = mvp.sum;
+  const drop = useMemo(() => nextGradeDrop(mvp, tiers, ruleHistory, dateOf(today)), [mvp, tiers, ruleHistory, today]);
   const days = useMemo(() => dayInfo(ledger, env.mileageR), [ledger, env]);
 
   // today를 deps에 포함해 날짜(주 경계 포함)가 바뀌면 최근 13주/주차 목록이 갱신되게 한다.
-  const today = todayStr();
-  const mWeeks = useMemo(() => mesoWeeks(ledger, env.fee), [ledger, env, today]);
+  const mWeeks = useMemo(() => mesoWeeks(ledger, env.fee, today), [ledger, env, today]);
 
   // 주차별 표 하단 합계 (13주 창 기준)
   const wkTot = useMemo(
@@ -61,7 +62,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
   const uncashed = st.meso - st.cashMeso;
 
   // 주차별 품목 내역 — 합계는 mWeeks 의 buyQty/sellQty 와 일치한다.
-  const mWeekItems = useMemo(() => mWeeks.map((w) => weeklyItems(ledger, w.ws, env.fee)), [mWeeks, ledger, env]);
+  const mWeekItems = useMemo(() => mWeeks.map((w) => weeklyItems(ledger, w.ws, env.fee, today)), [mWeeks, ledger, env, today]);
 
   // 품목별 손익 환산율(억당 원): 기간 내 실제 현금화가 있으면 실측, 없으면 계산기 시세(mesoRate).
   const measuredRate = st.cashMeso > 0 && st.cashWon > 0;
@@ -80,7 +81,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
 
   // 최근 13주 주간 과금(실적) 시리즈 — 스파크라인용
   const weekly13 = useMemo(
-    () => Array.from({ length: WINDOW_WEEKS }, (_, w) => weeklyAch(ledger, addDays(start13(), w * 7), env.mileageR)),
+    () => Array.from({ length: WINDOW_WEEKS }, (_, w) => weeklyAch(ledger, addDays(start13(), w * 7), env.mileageR, today)),
     [ledger, env, today]
   );
   // 스파크라인 x축 눈금(주 시작일) + 툴팁 제목(목~수 구간). weekly13와 같은 순서·기준.
@@ -107,7 +108,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
 
   const soldNames = useMemo(() => {
     const names = {};
-    ledger.buys.forEach((b) => { if (b.item) names[b.item] = 1; });
+    ledger.buys.forEach((b) => { if (b.item) names[stockName(b.item)] = 1; });
     return Object.keys(names);
   }, [ledger.buys]);
 
@@ -121,7 +122,7 @@ export function useLedgerDerived({ ledger, calc, myItems, periodMode, statMonth,
   const mvLabel = statMonth || curMonth();
 
   return {
-    env, match, st, cum, days, mWeeks, wkTot, uncashed, mWeekItems,
+    env, match, st, cum, drop, carryBalance: mvp.balance, days, mWeeks, wkTot, uncashed, mWeekItems,
     measuredRate, rateWon, itemRows, iconOf,
     weekly13, weekly13Labels, weekOptions, soldNames,
     periodRange, mvLabel, hasLegacyRows,

@@ -43,8 +43,10 @@ describe("달력 셀 키보드 접근성 (roving tabindex)", () => {
   it("선택된 날이 있으면 그 셀이 Tab 정지점이자 aria-pressed 다", () => {
     const sel = fmtD(nowD());
     const html = render("month", sel);
-    expect(html).toContain('aria-pressed="true"');
-    expect((html.match(/aria-pressed="true"/g) || []).length).toBe(1);
+    const selected = html.match(/<div[^>]+role="button"[^>]+aria-pressed="true"[^>]*>/g) ?? [];
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toContain('aria-label="' + sel + '"');
+    expect(selected[0]).toContain('tabindex="0"');
   });
 
   it("선택이 없으면 오늘 셀이 Tab 정지점이다", () => {

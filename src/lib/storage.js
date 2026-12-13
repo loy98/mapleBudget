@@ -1,9 +1,9 @@
 import {
-  DEFAULT_SETTINGS, DEFAULT_CHARGES, DEFAULT_CALC_ITEMS, DEFAULT_ITEMS,
+  legacyMarketDefaults, DEFAULT_SETTINGS, normalizeCharge, DEFAULT_CHARGES, DEFAULT_CALC_ITEMS, DEFAULT_ITEMS, SPLITS,
   LEDGER_BUCKETS, LEDGER_ID_FIELDS, MY_ITEM_ID_FIELDS, ITEM_TOMBSTONE_PREFIX, TOMBSTONE_TTL_DAYS, TOMBSTONE_MAX,
 } from "./constants.js";
 import { uid, padDate, todayStr, legacyRowId, rowContentKey, occurrenceCounter } from "./util.js";
-import { getRecentErrors } from "./errorLog.js";
+import { clearErrors } from "./errorLog.js";
 
 // 기존 단일 HTML 버전과 동일한 키 → 사용자 데이터 그대로 승계
 export const KEY = "mvpCalc_v4";
@@ -14,6 +14,7 @@ export const CALMODE_KEY = "mvpCalMode";
 // 있으면 = 새로고침(세션 복원) → 병합 충돌을 조용히 클라우드 우선 처리.
 // 없거나 다른 uid = 이 기기에서 그 계정 첫 로그인 → 게스트/클라우드 설정 선택을 1회 물음.
 export const SYNC_KEY = "mvpCloudSyncedUid";
+const PENDING_EDITS_KEY = "mvpPendingEdits_v1";
 // 이 브라우저에 저장된 데이터가 '누구 것'인지. 없으면 게스트 소유.
 // 병합 게이트: 로컬 데이터의 소유자가 다른 계정이면 절대 병합하지 않는다.
 // (없으면 공용 브라우저에서 A가 로그아웃 후 B가 로그인할 때 A의 거래 원장이 B 계정으로 영구 유입된다.
@@ -32,7 +33,7 @@ export const OWNER_KEY = "mvpDataOwnerUid";
 export const CORRUPT_SUFFIX = ".corrupt";
 
 const corrupted = new Map(); // key -> { backedUp: boolean }
-let quotaHit = false;
+const quotaKeys = new Set(); // 저장하지 못한 변경이 남아 있는 키
 let listeners = [];
 
 export function getStorageIssues() {
@@ -40,7 +41,8 @@ export function getStorageIssues() {
     corruptKeys: [...corrupted.keys()],
     // 백업조차 못한 키가 있으면 그 키는 쓰기가 막혀 있다(더 위험).
     unbackedKeys: [...corrupted.entries()].filter(([, v]) => !v.backedUp).map(([k]) => k),
-    quotaHit,
+    quotaHit: quotaKeys.size > 0,
+    quotaKeys: [...quotaKeys],
   };
 }
 export function onStorageIssue(cb) {
@@ -57,7 +59,7 @@ export function clearCorruptFlag(key) {
 }
 export function __resetStorageIssues() {
   corrupted.clear();
-  quotaHit = false;
+  quotaKeys.clear();
   listeners = [];
 }
 
@@ -143,7 +145,11 @@ export function lockAccountWrites() { writesLocked = true; }
 export function areAccountWritesLocked() { return writesLocked; }
 export function __unlockAccountWrites() { writesLocked = false; } // 테스트 격리용
 
-function writeJSON(key, val) {
+function clearQuotaFailure(key) {
+  if (quotaKeys.delete(key)) emitIssue();
+}
+
+function writeJSON(key, val, { restoring = false } = {}) {
   // 복원본을 지키는 잠금. 여기서 막지 않으면 어떤 setState 경로로도 덮어쓰기가 새어 들어온다.
   if (writesLocked && LOCKABLE.has(key)) return false;
   // 손상된 키에 쓸 때는 '지금 이 순간' 원본이 백업돼 있는지 다시 확인한다.
@@ -153,11 +159,15 @@ function writeJSON(key, val) {
   if (corrupted.has(key) && !ensureWritable(key)) { emitIssue(); return false; }
   try {
     localStorage.setItem(key, JSON.stringify(val));
-    // 쓰기가 다시 성공했다 = 공간이 생겼다. 경고를 걷는다(그러지 않으면 배너가 새로고침까지 남는다).
-    if (quotaHit) { quotaHit = false; emitIssue(); }
+    // 작은 설정 저장이 성공해도 큰 원장의 저장 실패는 남는다. 복원은 전체 성공 후에만 해제한다.
+    if (!restoring) clearQuotaFailure(key);
     return true;
   } catch (e) {
-    if (isQuotaError(e) && !quotaHit) { quotaHit = true; emitIssue(); }
+    // 복원 실패는 호출측에서 알린다. 되돌린 값은 미저장 편집으로 취급하지 않는다.
+    if (!restoring && isQuotaError(e) && !quotaKeys.has(key)) {
+      quotaKeys.add(key);
+      emitIssue();
+    }
     return false; // 조용히 삼키지 않는다 — 호출측이 알 수 있다
   }
 }
@@ -178,16 +188,55 @@ const asArray = (v) => (Array.isArray(v) ? v : []);
 // 배열은 객체가 아니다. `typeof [] === "object"` 라 순진하게 걸러내면 배열 행이 통과해
 // `{"0":1,"1":2,"id":"..."}` 같은 쓰레기 행으로 저장된다.
 const isPlainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const validQuote = (v) => typeof v === "string" || Number.isFinite(v);
+const scalarSetting = (key, value) => key === "includeCredit" ? typeof value === "boolean" : validQuote(value);
+// 같은 행을 클라우드나 로컬에서 읽을 때 이름이 깨져 있어도 가격 등 나머지 필드는 살린다.
+function calcRows(rows) {
+  return asArray(rows).filter(isPlainObject).map((row) =>
+    typeof row.name === "string" ? row : { ...row, name: "" });
+}
+
 export function parseCalcState(d) {
   if (!d || typeof d !== "object" || Array.isArray(d)) {
     return { settings: { ...DEFAULT_SETTINGS }, charges: withRowKeys(DEFAULT_CHARGES), items: withRowKeys(DEFAULT_CALC_ITEMS) };
   }
   const settings = { ...DEFAULT_SETTINGS };
   Object.keys(DEFAULT_SETTINGS).forEach((k) => {
-    if (d[k] != null && d[k] !== "") settings[k] = d[k];
+    if (k === "creditQuotes" || k === "splitAmounts") return;
+    if (d[k] !== "" && scalarSetting(k, d[k])) settings[k] = d[k];
   });
-  const charges = withRowKeys(Array.isArray(d.charge) && d.charge.length ? d.charge : [{ name: "정가 (할인 없음)", rate: 0, limit: 0 }]);
-  const items = withRowKeys(Array.isArray(d.items) && d.items.length ? d.items : []);
+  if (isPlainObject(d.creditQuotes)) {
+    settings.creditQuotes = Object.fromEntries(Object.entries(d.creditQuotes).filter(([, v]) => validQuote(v)));
+  }
+  // months는 기간이 아니라 SPLITS의 인덱스다. 회차가 어긋난 저장본은 균등 분할로 연다.
+  const split = SPLITS.find((_, i) => settings.months === i || settings.months === String(i));
+  if (!split) settings.months = DEFAULT_SETTINGS.months;
+  const amounts = d.splitAmounts;
+  settings.splitAmounts = split && Array.isArray(amounts) && amounts.length === split.n
+    && Array.from(amounts).every((n) => Number.isSafeInteger(n) && n >= 0)
+    ? amounts : null;
+  // 개편 전 블랙을 고를 때 자동 저장된 목표만 교체한다. 새로 직접 입력한 목표는 보존한다.
+  if (!d.goalVersion && String(settings.tierSel) === "5" && Number(settings.tierAmt) === 3000000) {
+    settings.tierAmt = 2500000;
+  }
+  // 구 v4는 1메포당 메소를 저장했다. 당시 회수액을 1만 캐시당 원화로 한 번만 옮긴다.
+  // 운영 기본값 쌍과 단위를 판정할 수 없는 부분 저장본은 기존 현금 호가 해석을 따른다.
+  const oldDefault = validQuote(d.giftRatio) && validQuote(d.marketRatio) && legacyMarketDefaults(d);
+  if (d.giftMode == null && d.giftCashQuote == null && validQuote(d.giftRatio) && d.giftRatio !== "") {
+    const oldV4 = !oldDefault && d.chargeVersion == null && d.goalVersion == null
+      && (d.curSource === "manual" || d.curSource === "ledger") && Array.isArray(d.charge) && Array.isArray(d.items)
+      && validQuote(d.mesoRate) && d.mesoRate !== "" && Number.isFinite(+d.mesoRate) && Number.isFinite(+d.giftRatio);
+    settings.giftCashQuote = oldV4 ? +d.giftRatio * +d.mesoRate / 10000 : d.giftRatio;
+  }
+  if (oldDefault) settings.marketRatio = 1e8 / +d.marketRatio;
+  // 기존 기본 카드 한 행만 네 가지 기본 조합으로 승계한다. 직접 바꾼 구성은 보존한다.
+  const saved = calcRows(d.charge).map(normalizeCharge);
+  const legacy = !d.chargeVersion && saved.length === 1 && saved[0]?.cardId === "ed2-pack"
+    && !saved[0].disabled && saved[0].eligible !== false && !saved[0].priority;
+  settings.chargeVersion = DEFAULT_SETTINGS.chargeVersion;
+  const charges = withRowKeys(legacy || (!saved.length && !d.chargeVersion) ? DEFAULT_CHARGES
+    : saved.length ? saved : [{ name: "정가 (할인 없음)", rate: 0, limit: 0 }]);
+  const items = withRowKeys(calcRows(d.items));
   return { settings, charges, items };
 }
 export function loadCalcState() {
@@ -488,19 +537,45 @@ export function setDataOwner(userId) {
     else localStorage.removeItem(OWNER_KEY);
   } catch { /* ignore */ }
 }
+
+// 새로고침 후에도 미전송 수정과 서버 변경을 구분하기 위한 기준값. 백업 파일에는 넣지 않는다.
+export function readPendingEdits(userId) {
+  if (!userId || getDataOwner() !== userId) return null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(PENDING_EDITS_KEY));
+    return saved?.userId === userId && saved.id && isPlainObject(saved.changes) ? saved : null;
+  } catch { return null; }
+}
+
+export function savePendingEdits(userId, changes) {
+  if (writesLocked || !userId || getDataOwner() !== userId) return null;
+  const id = uid();
+  return writeJSON(PENDING_EDITS_KEY, { userId, id, changes }) ? id : null;
+}
+
+export function clearPendingEdits(userId, id) {
+  if (writesLocked || !userId || getDataOwner() !== userId) return;
+  // 다른 탭이 나중에 남긴 미전송 기록은 이 탭의 응답으로 지우지 않는다.
+  try {
+    if (id && readPendingEdits(userId)?.id === id) localStorage.removeItem(PENDING_EDITS_KEY);
+    clearQuotaFailure(PENDING_EDITS_KEY);
+  } catch { /* 다음 동기화에서 다시 비교한다. */ }
+}
 // 로그아웃 시 이 기기에서 계정 데이터를 지운다.
 // 두 가지 목적: ① 다음 계정으로의 유입 차단 ② 남의 브라우저에 금전 원장을 남기지 않음.
 // 데이터는 클라우드에 있으므로 재로그인하면 복원된다. calMode/theme 같은 기기별 뷰 설정은 남긴다.
 export function clearAccountData() {
+  clearErrors();
   try {
     // RESTORE_KEY 도 지운다 — 이 기기의 복원본은 로그아웃으로 사라진다.
     // 남겨 두면 다음 계정의 최초 동기화가 '로컬이 권위'라고 믿고 (이미 지워진) 로컬로 클라우드를 덮으려 한다.
-    const keys = [KEY, ITEMS_KEY, LKEY, SYNC_KEY, TOUCHED_KEY, OWNER_KEY, RESTORE_KEY];
+    const keys = [KEY, ITEMS_KEY, LKEY, SYNC_KEY, TOUCHED_KEY, OWNER_KEY, RESTORE_KEY, PENDING_EDITS_KEY];
     keys.forEach((k) => localStorage.removeItem(k));
     // 손상 백업(.corrupt)에는 원장 원본이 그대로 들어 있다 → 공용 브라우저에 남기지 않는다.
     // 소유자 마커로 막으려던 바로 그 유출 경로다.
     [KEY, ITEMS_KEY, LKEY].forEach((k) => corruptSlots(k).forEach((s) => localStorage.removeItem(s)));
     corrupted.clear();
+    quotaKeys.clear();
     emitIssue();
   } catch { /* ignore */ }
 }
@@ -547,18 +622,18 @@ function collectCorruptRaw() {
 }
 
 // ===== 내보내기 / 가져오기 =====
-export function exportAll() {
+// 저장 공간이 부족하면 마지막 편집은 메모리에만 있다. App 에서 현재 상태를 넘기고,
+// 인자 없이 호출하거나 클릭 이벤트를 직접 받는 경우에는 기존 저장본을 읽는다.
+export function exportAll(snapshot) {
   const data = {
     app: "mvp-calculator",
     version: BACKUP_VERSION,
     // 순간(instant)은 UTC ISO 로 남긴다. 아래 파일명의 날짜와 달리 이건 시각이지 민간 날짜가 아니다.
     exportedAt: new Date().toISOString(),
     corruptRaw: collectCorruptRaw(),
-    // 최근 클라이언트 오류. 백업 파일은 사용자가 직접 보내는 것이므로 여기 담아도 자동 전송이 아니다.
-    errors: getRecentErrors(),
-    calc: readJSON(KEY),
-    myItems: readJSON(ITEMS_KEY),
-    ledger: readJSON(LKEY),
+    calc: snapshot?.calc ?? readJSON(KEY),
+    myItems: snapshot?.my_items ?? readJSON(ITEMS_KEY),
+    ledger: snapshot?.ledger ?? readJSON(LKEY),
     calMode: loadCalMode(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -615,6 +690,18 @@ export function validateBackup(data) {
   }
   if (data.calc != null && !isPlainObject(data.calc)) {
     return { ok: false, error: "백업 파일의 계산기 설정 형태가 올바르지 않습니다." };
+  }
+  if (data.calc) {
+    const calc = data.calc;
+    const badRows = [calc.charge, calc.items].some((rows) => rows != null &&
+      (!Array.isArray(rows) || rows.some((row) => !isPlainObject(row) || (row.name != null && typeof row.name !== "string"))));
+    const badSettings = Object.keys(DEFAULT_SETTINGS).some((key) =>
+      key !== "creditQuotes" && key !== "splitAmounts" && calc[key] != null && !scalarSetting(key, calc[key]));
+    const badQuotes = calc.creditQuotes != null &&
+      (!isPlainObject(calc.creditQuotes) || Object.values(calc.creditQuotes).some((v) => !validQuote(v)));
+    if (badRows || badSettings || badQuotes) {
+      return { ok: false, error: "계산기 설정이나 품목이 손상되어 복원하지 않았습니다. 백업 파일을 확인해 주세요." };
+    }
   }
   if (data.myItems != null && !Array.isArray(data.myItems)) {
     return { ok: false, error: "백업 파일의 아이템 목록 형태가 올바르지 않습니다." };
@@ -717,18 +804,41 @@ export function importAll(text) {
   };
 
   const done = [];
-  for (const [k, val] of writes) {
-    if (writeJSON(k, val)) { done.push(k); continue; }
+  const rollback = () => {
     // 이 경우 손상 표시는 그대로 둔다 — 원본은 여전히 백업본에만 있다.
-    // `.every(restore)` 는 첫 실패에서 단락되어 나머지 키를 되돌리지 않는다.
-    // 하나를 못 되돌린다고 나머지까지 새 값으로 남길 이유가 없다 → 전부 시도한 뒤 판정한다.
-    const rolledBack = done.map(restore).every(Boolean);
+    // 성공했던 쓰기 순서를 거꾸로 따라가면 중간에 용량 상한을 넘지 않는다.
+    // 한 키에 실패해도 나머지는 모두 시도한다.
+    const rolledBack = done.reverse().map(restore).every(Boolean);
     return {
       ok: false,
       error: rolledBack
-        ? "저장 공간이 부족해 복원하지 못했습니다. 브라우저 저장소를 비운 뒤 다시 시도해 주세요."
-        : "저장 공간이 부족해 복원에 실패했고, 일부 데이터를 되돌리지 못했습니다. 브라우저 저장소를 비운 뒤 백업 파일로 다시 복원해 주세요.",
+        ? "복원할 데이터를 저장하지 못했습니다. 브라우저 저장 공간과 설정을 확인한 뒤 다시 시도해 주세요."
+        : "복원에 실패했고, 일부 데이터를 되돌리지 못했습니다. 백업 파일을 보관하고 브라우저 저장 공간과 설정을 확인해 주세요.",
     };
+  };
+  for (const [k, val] of writes) {
+    if (!writeJSON(k, val, { restoring: true })) return rollback();
+    done.push(k);
+  }
+  // 마커가 없으면 다음 동기화가 복원본을 다시 덮는다. 다른 탭에도 복원을 알리는
+  // 마지막 쓰기이므로, 실패하면 원래 마커를 그대로 두고 앞선 쓰기를 모두 되돌린다.
+  const previous = getRestorePending();
+  if (!markRestorePending({
+    calc: data.calc != null || previous?.calc,
+    my_items: data.myItems != null || previous?.my_items,
+    ledger: data.ledger != null || previous?.ledger,
+  })) return rollback();
+  // 일부 키만 든 백업이면 나머지 미전송 편집의 기준은 계속 필요하다.
+  const pending = readPendingEdits(getDataOwner());
+  if (pending) {
+    if (data.calc) delete pending.changes.calc;
+    if (data.myItems) delete pending.changes.my_items;
+    if (data.ledger) delete pending.changes.ledger;
+    if (Object.keys(pending.changes).length) {
+      writeJSON(PENDING_EDITS_KEY, pending);
+    } else {
+      clearPendingEdits(pending.userId, pending.id);
+    }
   }
   // JSON 키를 모두 쓴 뒤에만 부수적인 설정을 건드린다(실패 시 되돌릴 것이 없도록).
   // 아는 값만 쓴다. 임의 문자열을 넣으면 달력이 어느 모드도 아닌 상태로 렌더된다.
@@ -738,16 +848,7 @@ export function importAll(text) {
   // 사용자가 내보내기를 하지 않았다면 이게 복원 이전 원본의 유일한 사본이다. 지우는 쪽이 더 파괴적이다.
   // (로그아웃·저장소 정리 시에는 clearAccountData 가 함께 지운다 — 공용 브라우저 프라이버시.)
   targets.forEach(clearCorruptFlag);
-  // 복원은 **명시적인 사용자 의도**다: "이 백업이 지금부터 내 데이터다."
-  // 그 사실을 남기지 않으면 다음 동기화에서 클라우드 옛값이 복원본을 조용히 덮는다
-  // (mergeSnapshots 는 calc 에서 클라우드를 우선하고, 충돌 선택은 최초 로그인 때만 묻는다).
-  // **파일에 실제로 들어 있던 필드에만** 권위를 준다 — 복원하지 않은 옛 로컬 값이 클라우드를 이기면 안 된다.
-  // ledger 도 함께 담는다: 권위에는 안 쓰지만(합집합이므로), **다른 탭을 멈추는 신호**로는 반드시 필요하다.
-  markRestorePending({
-    calc: data.calc != null,
-    my_items: data.myItems != null,
-    ledger: data.ledger != null,
-  });
+  targets.forEach(clearQuotaFailure);
   return { ok: true, warnings: v.warnings };
 }
 
@@ -768,23 +869,28 @@ export function importAll(text) {
 export const RESTORE_KEY = "mvpRestorePending";
 export function markRestorePending(scope = {}) {
   const s = { calc: !!scope.calc, my_items: !!scope.my_items, ledger: !!scope.ledger };
-  if (!s.calc && !s.my_items && !s.ledger) return; // 복원한 것이 없다 → 마커를 남기지 않는다
-  try { localStorage.setItem(RESTORE_KEY, JSON.stringify(s)); } catch { /* ignore */ }
+  if (!s.calc && !s.my_items && !s.ledger) return false; // 복원한 것이 없다
+  try {
+    // 저장값이 같으면 다른 탭에 storage 이벤트가 전달되지 않는다. 매 복원을 구별한다.
+    localStorage.setItem(RESTORE_KEY, JSON.stringify({ ...s, id: uid() }));
+    return true;
+  } catch { return false; }
 }
 // { calc, my_items, ledger } 또는 null. 형태가 깨졌으면 null(= 평소 정책)로 떨어뜨린다 —
 // 알 수 없는 마커를 '로컬이 권위'로 해석하면 그게 더 위험하다.
-export function getRestorePending() {
+export function readRestoreRecord() {
   try {
     const raw = localStorage.getItem(RESTORE_KEY);
     if (!raw) return null;
     // 구버전 전역 마커. 어느 필드를 복원했는지 알 수 없으니 전부로 본다(복원 의도를 잃는 쪽이 더 나쁘다).
-    if (raw === "1" || raw === "true") return { calc: true, my_items: true, ledger: true };
+    if (raw === "1" || raw === "true") return { token: raw, scope: { calc: true, my_items: true, ledger: true } };
     const d = JSON.parse(raw);
     if (!isPlainObject(d)) return null;
     const s = { calc: !!d.calc, my_items: !!d.my_items, ledger: !!d.ledger };
-    return s.calc || s.my_items || s.ledger ? s : null;
+    return s.calc || s.my_items || s.ledger ? { token: raw, scope: s } : null;
   } catch { return null; }
 }
+export const getRestorePending = () => readRestoreRecord()?.scope ?? null;
 export const isRestorePending = () => !!getRestorePending();
 export function clearRestorePending() {
   try { localStorage.removeItem(RESTORE_KEY); } catch { /* ignore */ }

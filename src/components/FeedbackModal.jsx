@@ -1,10 +1,10 @@
 // 피드백 모달 — 보내기(게스트 포함) + 내 문의 내역(로그인 시).
 // 모듈 스코프 컴포넌트(리마운트로 입력 포커스 유실 방지 규칙 준수).
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useLayoutEffect } from "react";
 import {
   submitFeedback, cloudEnabled, uploadFeedbackAttachments, fetchMyFeedback, signedAttachmentUrls,
 } from "../lib/cloud.js";
-import { getRecentErrors, formatErrorsForFeedback } from "../lib/errorLog.js";
+import "./account-notice.css";
 import {
   ATTACH_ACCEPT, ATTACH_MAX_FILES, ATTACH_MAX_BYTES, validateAttachments, mb, statusOf, categoryLabel,
 } from "../lib/feedback.js";
@@ -104,17 +104,24 @@ function AttachPicker({ files, setFiles, disabled }) {
 function SendPanel({ session, onClose, onSent, onBusy }) {
   const [category, setCategory] = useState("suggestion");
   const [message, setMessage] = useState("");
-  const [email, setEmail] = useState(session?.user?.email || "");
+  const [email, setEmail] = useState("");
+  const [emailConsent, setEmailConsent] = useState(false);
+  const [transferConsent, setTransferConsent] = useState(false);
+  const [imageConsent, setImageConsent] = useState(false);
   const [files, setFiles] = useState([]);
   const [status, setStatus] = useState("idle"); // idle | sending | sent | error
   const [progress, setProgress] = useState(null);
-  // 최근 오류가 있으면 첨부 여부를 묻는다. 오류는 로컬에만 쌓이고, **사용자가 켰을 때만** 전송된다.
-  const [recentErrors] = useState(getRecentErrors);
-  const [attachErrors, setAttachErrors] = useState(false);
   const [errMsg, setErrMsg] = useState("");
 
   const userId = session?.user?.id || null;
-  const canSend = message.trim().length > 0 && status !== "sending";
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  const replyEmail = emailConsent ? email.trim() : "";
+  const canSend = cloudEnabled && message.trim().length > 0 &&
+    (!replyEmail || transferConsent) && status !== "sending";
 
   // 보내는 동안에는 모달을 닫을 수 없다(× · Esc · 배경 클릭 모두). 부모가 잠근다.
   useEffect(() => { onBusy?.(status === "sending"); }, [status, onBusy]);
@@ -130,9 +137,10 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
     try {
       // 이미지 먼저 올리고, 그 경로를 달아 문의를 넣는다(cloud.js 의 순서 주석 참고).
       let paths = [];
-      if (files.length && userId) {
+      if (imageConsent && files.length && userId) {
         setProgress({ done: 0, total: files.length });
         const up = await uploadFeedbackAttachments(files, userId, (done, total) => setProgress({ done, total }));
+        if (!active.current) return;
         if (up.error) {
           setStatus("error");
           setErrMsg(
@@ -145,9 +153,13 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
         paths = up.paths;
       }
 
-      // 첨부는 본문 뒤에 붙인다(서버가 message 를 4000자로 자르므로 사용자 글이 먼저 온다).
-      const body = attachErrors ? message + formatErrorsForFeedback(recentErrors) : message;
-      const { error } = await submitFeedback({ message: body, category, email, attachments: paths });
+      const { error } = await submitFeedback({
+        expectedUserId: userId,
+        message, category, email: replyEmail, attachments: paths,
+        emailConsent: !!replyEmail && emailConsent,
+        transferConsent: !!replyEmail && transferConsent,
+        attachmentConsent: paths.length > 0 && imageConsent,
+      });
       if (error) {
         setStatus("error");
         setErrMsg(
@@ -157,6 +169,10 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
             ? "짧은 시간에 너무 많이 보내셨어요. 10분 뒤에 다시 시도해 주세요."
             : error.message === "bad-attachment"
             ? "첨부 이미지를 처리하지 못했어요. 이미지를 빼고 다시 시도해 주세요."
+            : error.message === "consent-required"
+            ? "이메일과 첨부 이미지의 동의 여부를 확인해 주세요."
+            : error.message === "account-changed"
+            ? "로그인 상태가 바뀌었어요. 현재 계정을 확인하고 다시 작성해 주세요."
             : "전송에 실패했어요. 잠시 후 다시 시도해 주세요."
         );
         return;
@@ -204,36 +220,47 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
           value={message}
           maxLength={MAX}
           onChange={(e) => setMessage(e.target.value)}
-          rows={5}
+          rows={4}
+          disabled={status === "sending"}
         />
         <div className="fb-count">{message.length} / {MAX}</div>
       </div>
 
-      {userId ? (
-        <AttachPicker files={files} setFiles={setFiles} disabled={status === "sending"} />
-      ) : (
-        <div className="hint">※ 사진 첨부와 답변 확인은 <b>로그인</b> 후에 이용할 수 있어요.</div>
-      )}
-
-      <div className="fb-field">
-        <label>회신 이메일 <span className="muted">(선택)</span></label>
-        <input
-          className="fb-input"
-          type="email"
-          placeholder="답변이 필요하면 남겨주세요"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-      </div>
-
-      {recentErrors.length > 0 && (
-        <div className="fb-field">
-          <label className="fb-check">
-            <input type="checkbox" checked={attachErrors} onChange={(e) => setAttachErrors(e.target.checked)} />
-            {" "}최근 오류 {Math.min(recentErrors.length, 3)}건 첨부 <span className="muted">(원인 파악에 도움이 돼요)</span>
+      <div className="account-notice">
+        <b>문의 접수와 답변에 필요한 정보</b>
+        <p>문의 종류와 내용을 사용해요.{userId && " 로그인한 계정 ID도 함께 저장해요."} 본문과 사진에서 비밀번호나 타인의 개인정보를 빼 주세요.</p>
+        <p>선택 정보를 포함해 접수일부터 <b>최대 1년</b> 보관해요.{userId && " 탈퇴 시 작성자 정보와 회신 이메일, 첨부 이미지를 삭제하고 문의 내용만 익명으로 보관해요."}</p>
+        <a href="/privacy" target="_blank" rel="noopener noreferrer">개인정보처리방침</a> ·{" "}
+        <a href="/terms" target="_blank" rel="noopener noreferrer">이용약관</a>
+        <label className="account-check">
+          <input type="checkbox" name="emailConsent" checked={emailConsent} disabled={status === "sending"}
+            onChange={e => { setEmailConsent(e.target.checked); setEmail(""); setTransferConsent(false); }} />
+          [선택] 답변을 위한 이메일 수집·이용에 동의합니다.
+        </label>
+        {emailConsent ? <>
+          <input className="fb-input" type="email" aria-label="회신 이메일" autoComplete="off"
+            placeholder="답변을 받을 이메일 주소" maxLength={200} disabled={status === "sending"}
+            value={email} onChange={e => { setEmail(e.target.value); setTransferConsent(false); }} />
+          {replyEmail && <>
+            <p>답변 메일을 보낼 때 {userId ? "회신 이메일 주소를" : "회신 이메일 주소와 답변 내용을"} 미국의 Plus Five Five, Inc. (Resend, privacy@resend.com)에 HTTPS로 전송해요.</p>
+            <label className="account-check">
+              <input type="checkbox" name="transferConsent" required disabled={status === "sending"}
+                checked={transferConsent} onChange={e => setTransferConsent(e.target.checked)} />
+              [이메일 회신 시 필수] 개인정보 국외 이전에 동의합니다.
+            </label>
+          </>}
+          <p>동의하지 않으면 이메일을 비우거나 이메일 수집 동의를 해제해 주세요. 이메일 회신 없이 문의할 수 있어요.</p>
+        </> : <p>동의하지 않아도 문의할 수 있어요. 이메일 답변은 받을 수 없어요.</p>}
+        {userId ? <>
+          <label className="account-check">
+            <input type="checkbox" name="imageConsent" checked={imageConsent} disabled={status === "sending"}
+              onChange={e => { setImageConsent(e.target.checked); setFiles([]); }} />
+            [선택] 문제 확인을 위한 이미지 수집·이용에 동의합니다.
           </label>
-        </div>
-      )}
+          {imageConsent ? <AttachPicker files={files} setFiles={setFiles} disabled={status === "sending"} />
+            : <p>동의하지 않으면 사진 없이 문의할 수 있어요.</p>}
+        </> : <p>사진 첨부와 앱에서 답변 확인은 로그인 후에 가능해요.</p>}
+      </div>
 
       {status === "error" && <div className="fb-err">{errMsg}</div>}
       {!cloudEnabled && (
@@ -358,6 +385,11 @@ function MyPanel({ onClose, reloadKey }) {
 }
 
 export default function FeedbackModal({ onClose, session }) {
+  // 계정이 바뀌면 본문·동의·첨부·내 문의 목록과 전송 잠금을 한 번에 초기화한다.
+  return <AccountFeedback key={session?.user?.id || "guest"} onClose={onClose} session={session} />;
+}
+
+function AccountFeedback({ onClose, session }) {
   const [tab, setTab] = useState("send"); // send | my
   const [reloadKey, setReloadKey] = useState(0);
   // 전송 중에는 닫기를 잠근다 — 닫아도 전송은 계속되므로, 취소한 줄 알고 나가는 길을 만들지 않는다.

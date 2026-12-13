@@ -9,15 +9,16 @@
 - **공개키**(publishable/anon)만 `.env` 커밋(브라우저 노출 정상, 보안은 RLS). service key 등 시크릿 커밋 금지.
 
 ## cloud.js (얇은 API + 순수 병합)
-- 인증: `onAuthChange/signInWithGoogle/signInWithEmail/signOut(→clearCloudSynced)`.
+- Google과 이메일을 지원한다. 일반 로그아웃은 현재 기기에서만 진행하고 성공 후 계정 캐시를 정리한다. 로그인 복귀 오류는 `authReturn.js`에서 취소·만료·기타 오류로 구분해 안내한다.
 - 데이터: `fetchUserData(uid)`(updated_at 포함 select), `writeUserData(uid, {calc,my_items,ledger}, expectedUpdatedAt)`.
   - **낙관적 동시성 제어**: 서버가 트리거로 채우는 `updated_at` 이 버전이다. 내가 마지막으로 본 버전일 때만
     `update ... where user_id=? and updated_at=?` 가 성립하고, 그 사이 누가 썼으면 0행 → `{conflict:true}`.
     행이 없다고 알고 있으면(`expectedUpdatedAt=null`) INSERT 시도, 경쟁하면 23505 → conflict.
-  - 충돌 시 `fetchUserData` → `mergeForUpload`(설정은 이 탭 우선, 원장은 합집합+tombstone 차감) → 재시도(최대 5회).
+  - 충돌하면 최신 서버 행을 읽고 `mergeForUpload`로 병합한 뒤 최대 5회 다시 시도한다. `lastSeenRef`에는 서버 행과 버전을 함께 보관한다.
+  - `mergeChanges.js`는 기준본과 양쪽 필드를 비교한다. 한쪽만 편집한 값은 살리고 양쪽이 같은 필드를 다르게 바꿨을 때만 선택을 요청한다. 분할 주기와 회차 금액, 목표 등급과 목표 실적은 각각 한 쌍으로 처리한다. ‘내 기록 사용’과 직접 입력한 실적은 따로 보존한다. 충전 목록과 계산기 아이템 배열은 각각 한 단위로 비교한다.
   - 무조건 upsert 였을 때는 오래된 스냅샷을 든 탭이 다른 탭의 거래와 삭제 표식을 통째로 덮어썼다.
-- 설정: `fetchAppConfig()` → app_config.config(실패/오프라인/게스트면 null → constants 폴백).
-- **순수 병합**: `mergeSnapshots(local, cloud, {localTouched})` → `{snapshot, conflict}`. ledger는 `mergeLedger`로 **id 기준 합집합**(거래 손실 없음, 같은 id는 클라우드 우선 — 항목별 타임스탬프 없어 정밀비교 불가한 알려진 한계). calc/my_items는 클라우드 비어있지 않으면 클라우드 우선. `conflict = (cloudHasCalc||cloudHasItems) && (ledgerActive || localTouched)`.
+- 공용 설정은 게스트도 조회한다. 실패 시 코드 기본값을 사용하며 응답을 기다리는 동안 직접 바꾼 시세는 일반 기본값으로 덮지 않는다.
+- `mergeSnapshots`는 최초 로그인에서 거래와 내 아이템의 합집합을 구한다. 양쪽 아이템 후보를 각각 삭제 시각과 비교한 다음 같은 ID의 우선순위를 정한다. 기기 설정을 선택해도 서버에만 있던 아이템은 유지한다.
 
 ## useCloudSync 훅 — 반환 `{session, syncState, chargeOptions, catalog, conflictPrompt, rules, ruleHistory, ...}`
 입력: 계산기 state + 안정 세터(`setCalcState/setMyItems/setLedger`). 이펙트:
@@ -26,7 +27,7 @@
 3. **시세 기본값 적용** — auth 해석 후 '저장 이력 없는 게스트'에게만 1회. `configRatePatch`(공유 키 목록 `CONFIG_RATE_KEYS`). **아이템은 여기서 안 다룬다**(카탈로그는 유저 데이터로 복사되지 않는다).
 4. **force 적용** — `appConfig.force` 배열의 키를 모든 유저에게 덮어씀(시세 스칼라만). 컨텍스트('__guest__'/userId)별 '데이터 정착 후' 1회. 정착 신호=게스트 `authResolved`/로그인 `syncedUserRef===userId`. **`defaultItems`는 force 대상이 아니다** — 아래 '아이템 소유권' 참고.
 4b. **구 아이템 마이그레이션** — `planItemMigration`(멱등). `my_items`에 남은 **기본값 순수 복사본**(값이 카탈로그와 같은 행)만 삭제 표식과 함께 제거하고, 나머지엔 `origin:"user"`를 찍어 보존. 정착 후 컨텍스트별 1회.
-5. **최초 로그인 동기화** — fetch→`mergeSnapshots`→상태 반영. conflict면 **테마 모달**(`conflictPrompt`, App이 렌더)로 선택(async 프로미스; cleanup서 안전 해소). 첫 로그인 마커는 첫 업로드 성공 후.
+5. **최초 로그인 동기화** — 조회 실패 시 2초부터 최대 60초 간격으로 재시도하며 온라인 복귀 시 대기 중인 재시도를 즉시 실행한다. 첫 조회가 끝나기 전에는 로그아웃 확인을 받는다. 최초 동기화 완료 표시는 첫 업로드가 성공한 뒤 남긴다.
 6. **디바운스 업로드**(800ms) + **탭 숨김 플러시**(visibilitychange) — 둘 다 `runUpload(uid)` 단일 러너 공유.
 
 ## 동기화 불변식 (깨면 데이터 꼬임 — 절대 유지)
@@ -65,15 +66,23 @@
 - 카탈로그 이름은 trim·중복제거(`validCatalog`), 매칭은 양쪽 trim(`matchKey`)으로 비교만 한다(저장 이름은 불변 — id가 거기서 유도된다).
 
 ## app_config 운영 (재배포 없이 수정)
-Supabase SQL Editor:
+기존 사용자의 시세를 보존하려면 먼저 Supabase SQL Editor에서 [시세 강제 적용 해제 SQL](../../supabase/app_config-2026-12-user-rates.sql)을 실행한다.
+`force` 배열에서 `mesoRate`, `giftRatio`, `giftCashQuote`, `marketRatio`만 제거하며 다른 항목과 공용 시세는 유지한다. 이미 덮어쓴 개인 시세는 복구되지 않는다.
+
+아래 예시는 시세 강제 적용이 해제된 경우에만 저장 이력이 없는 새 게스트의 기본 시세를 바꾼다. 갱신이 0행이면 `force` 배열과 현재 시세를 확인한다.
 ```sql
-update app_config set config = jsonb_set(config,'{mesoRate}','3200') where id=1;        -- 시세 변경
-update app_config set config = jsonb_set(config,'{force}','["mesoRate"]') where id=1;    -- 시세를 모든 유저에게 강제
-update app_config set config = jsonb_set(config,'{defaultItems}','[...]') where id=1;    -- 아이템: force 불필요, 즉시 반영
+update public.app_config
+set config = jsonb_set(config, '{mesoRate}', '3200'::jsonb),
+    updated_at = now()
+where id = 1
+  and jsonb_typeof(config->'force') = 'array'
+  and not ((config->'force') ?| array['mesoRate', 'giftRatio', 'giftCashQuote', 'marketRatio'])
+  and config->'mesoRate' is distinct from '3200'::jsonb
+returning id, config->'mesoRate' as meso_rate, updated_at;
 ```
-반영: chargeMethods·rules·**defaultItems=모두(새로고침 시)**, 시세 스칼라=새 게스트에게(force면 모두).
-⚠️ **`force`에 `"defaultItems"`를 넣지 말 것** — 유저 아이템을 지운다. 아이템은 force 없이도 전원에게 반영된다.
+`chargeMethods`, `rules`, `defaultItems`는 모든 사용자에게 새로고침 시 반영된다. 카탈로그를 바꿀 때도 `force`에 `defaultItems`를 추가하지 않는다.
 상세 [/CLAUDE.md](../../CLAUDE.md), 메모리 `app-config-db`.
 
-## 미해결(보류)
-- **행 단위 LWW**: 진짜 lost-update 방지엔 항목별 `updatedAt`+삭제 tombstone 인프라 필요. 현재 "같은 id 클라우드 우선"의 알려진 한계. [../hardening-backlog.md](../hardening-backlog.md) P2-3.
+## 적용 범위
+- 동기화한 계정의 미전송 편집은 `mvpPendingEdits_v1`에 변경 전 값도 보관한다. 수정한 기존 거래와 아이템 행, 변경한 경우의 계산기 설정만 남긴다. 새로고침 후 이 값을 비교 기준으로 사용한다. 저장 성공과 로그아웃 시 정리하며, 백업 복원 시에는 복원한 항목의 기준만 지운다.
+- 새 행은 양쪽에서 합치고 삭제 표식은 수정에 우선한다. 브라우저가 저장을 거부하거나 비교 기록이 없는 구버전에서 이미 변경한 내용은 이전 값을 판단할 수 없다.
