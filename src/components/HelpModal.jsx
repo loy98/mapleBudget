@@ -62,7 +62,7 @@ export default function HelpModal({ onClose }) {
           <div className="help-sec">
             <h4><IconCloud />데이터 &amp; 동기화</h4>
             <ul>
-              <li>기본적으로 데이터는 <b>이 브라우저에만</b> 저장됩니다. 서버로 안 갑니다.</li>
+              <li>비로그인 상태에서 계산기 입력값과 거래 기록은 <b>이 브라우저에만</b> 저장됩니다.</li>
               <li>로그인(구글 또는 이메일 링크)하면 계정에 동기화돼서 여러 기기에서 같은 기록을 봅니다.</li>
               <li>기기만 옮기고 싶으면 아래쪽 <b>내보내기 / 가져오기</b>(JSON 파일)를 쓰면 됩니다.</li>
             </ul>

@@ -1,5 +1,5 @@
 // LogTab 품목별 내역 UI 런타임 렌더 검증 (SSR 정적 마크업 기준)
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import LogTab, { ItemSubRow, ItemSummary } from "./LogTab.jsx";
 import { computeCalc } from "../lib/calc.js";
@@ -23,7 +23,10 @@ const ledger = {
 const calc = computeCalc(DEFAULT_SETTINGS, DEFAULT_CHARGES, DEFAULT_CALC_ITEMS);
 
 describe("LogTab 런타임 렌더", () => {
+  afterEach(() => vi.useRealTimers());
   it("통계 탭이 크래시 없이 렌더된다", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-10T12:00:00+09:00"));
     const html = renderToStaticMarkup(
       <LogTab ledger={ledger} setLedger={() => {}} myItems={DEFAULT_ITEMS} calc={calc} />
     );
