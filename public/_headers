@@ -14,5 +14,11 @@
   Cache-Control: public, max-age=0, must-revalidate, no-transform
 /terms
   Cache-Control: public, max-age=0, must-revalidate, no-transform
+/legal-notice
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+/privacy-*
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+/terms-*
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
 /*.html
   Cache-Control: public, max-age=0, must-revalidate, no-transform

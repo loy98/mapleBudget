@@ -51,6 +51,7 @@ const typeInput = async (selector, value) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-12T23:59:00+09:00"));
   signOut.mockResolvedValue({ error: null });
   deleteAccount.mockResolvedValue({ error: null });
   signInWithEmail.mockResolvedValue({ error: null });
@@ -75,6 +76,25 @@ it("로그인 전에 개인정보처리방침과 이용약관 링크를 제공�
   for (const href of ["/privacy", "/terms"]) {
     expect(container.querySelector(`a[href="${href}"][target="_blank"][rel="noopener noreferrer"]`)).toBeTruthy();
   }
+});
+
+it("시행 전 열어 둔 로그인 창도 시행 시각부터 두 인증 방식에 연령 확인을 요구한다", async () => {
+  await render({ session: null });
+  await click("로그인");
+  await typeInput(".emailrow input", "example@example.invalid");
+  expect(container.querySelector('[name="loginAge"]')).toBeNull();
+  Date.now.mockReturnValue(Date.parse("2027-01-13T00:00:00+09:00"));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await click("보내기");
+  await click("Google로 계속");
+  expect(signInWithEmail).not.toHaveBeenCalled();
+  expect(signInWithGoogle).not.toHaveBeenCalled();
+  await act(async () => container.querySelector('[name="loginAge"]').click());
+  await click("Google로 계속");
+  expect(signInWithGoogle).toHaveBeenCalledOnce();
+  await click("로그인");
+  await click("로그인");
+  expect(container.querySelector('[name="loginAge"]').checked).toBe(false);
 });
 
 describe("AuthBar 로그인", () => {
@@ -306,7 +326,7 @@ describe("AuthBar 계정 삭제", () => {
     expect(hasText("계정을 삭제할까요?")).toBe(true);
     expect(hasText("회신 이메일")).toBe(true);
     expect(hasText("오류 기록")).toBe(true);
-    expect(hasText("익명화")).toBe(true);
+    expect(hasText("계정 연결을 끊고")).toBe(true);
     expect(deleteBtn().disabled).toBe(true);
 
     await typeConfirm("삭제하지마");          // 비슷한 말로는 안 열린다
@@ -342,12 +362,28 @@ describe("AuthBar 계정 삭제", () => {
     const confirm = deleteBtn();
     await act(async () => { confirm.click(); confirm.click(); });
     expect(deleteAccount).toHaveBeenCalledTimes(1);
-    expect(deleteAccount).toHaveBeenCalledWith(SESSION_A.user.id, expect.any(Function));
+    expect(deleteAccount).toHaveBeenCalledWith(SESSION_A.user.id, expect.any(Function), false);
     await render({ session: SESSION_B });
     await act(async () => { finish({ error: null, cleanupPending: true }); });
     expect(window.location.reload).not.toHaveBeenCalled();
     expect(flushQueuedToast()).toBeNull();
     expect(hasText(SESSION_B.user.email)).toBe(true);
+  });
+
+  it("시행 시각을 넘기면 기존 확인을 폐기하고 문의 삭제를 명시적으로 재확인한다", async () => {
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    Date.now.mockReturnValue(Date.parse("2027-01-13T00:00:00+09:00"));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(deleteBtn().disabled).toBe(true);
+    expect(hasText("문의와 답변은 계산기 백업에 포함되지")).toBe(true);
+    await typeConfirm("삭제");
+    deleteAccount.mockResolvedValueOnce({ error: new Error("account_policy_changed") });
+    await act(async () => deleteBtn().click());
+    expect(deleteAccount).toHaveBeenCalledWith(SESSION_A.user.id, expect.any(Function), true);
+    expect(hasText("삭제하지 않았어요")).toBe(true);
+    expect(window.location.reload).not.toHaveBeenCalled();
   });
 
   it("확인 후 누르면 삭제하고 새로고침한다", async () => {

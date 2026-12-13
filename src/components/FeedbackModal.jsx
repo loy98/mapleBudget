@@ -5,6 +5,7 @@ import {
   submitFeedback, cloudEnabled, uploadFeedbackAttachments, fetchMyFeedback, signedAttachmentUrls,
 } from "../lib/cloud.js";
 import "./account-notice.css";
+import { accountPolicyActive, useAccountPolicy } from "../lib/useAccountPolicy.js";
 import {
   ATTACH_ACCEPT, ATTACH_MAX_FILES, ATTACH_MAX_BYTES, validateAttachments, mb, statusOf, categoryLabel,
 } from "../lib/feedback.js";
@@ -105,6 +106,8 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
   const [category, setCategory] = useState("suggestion");
   const [message, setMessage] = useState("");
   const [email, setEmail] = useState("");
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const requireAge = useAccountPolicy();
   const [emailConsent, setEmailConsent] = useState(false);
   const [transferConsent, setTransferConsent] = useState(false);
   const [imageConsent, setImageConsent] = useState(false);
@@ -120,7 +123,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
     return () => { active.current = false; };
   }, []);
   const replyEmail = emailConsent ? email.trim() : "";
-  const canSend = cloudEnabled && message.trim().length > 0 &&
+  const canSend = cloudEnabled && (!requireAge || ageConfirmed) && message.trim().length > 0 &&
     (!replyEmail || transferConsent) && status !== "sending";
 
   // 보내는 동안에는 모달을 닫을 수 없다(× · Esc · 배경 클릭 모두). 부모가 잠근다.
@@ -130,7 +133,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
   // 머물러선 안 된다** — 예외 하나가 모달을 영영 못 닫게 만든다(Codex 2차 지적).
   // 그래서 전 구간을 try/catch 로 감싸고, 예상 못 한 예외도 '오류' 상태로 떨어뜨린다.
   const send = async () => {
-    if (!canSend) return;
+    if (!canSend || (accountPolicyActive() && !ageConfirmed)) return;
     setStatus("sending");
     setErrMsg("");
 
@@ -153,6 +156,11 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
         paths = up.paths;
       }
 
+      if (accountPolicyActive() && !ageConfirmed) {
+        setStatus("error");
+        setErrMsg("문의 이용 기준이 변경됐어요. 연령 확인 후 다시 보내 주세요.");
+        return;
+      }
       const { error } = await submitFeedback({
         expectedUserId: userId,
         message, category, email: replyEmail, attachments: paths,
@@ -229,9 +237,16 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
       <div className="account-notice">
         <b>문의 접수와 답변에 필요한 정보</b>
         <p>문의 종류와 내용을 사용해요.{userId && " 로그인한 계정 ID도 함께 저장해요."} 본문과 사진에서 비밀번호나 타인의 개인정보를 빼 주세요.</p>
-        <p>선택 정보를 포함해 접수일부터 <b>최대 1년</b> 보관해요.{userId && " 탈퇴 시 작성자 정보와 회신 이메일, 첨부 이미지를 삭제하고 문의 내용만 익명으로 보관해요."}</p>
+        <p>선택 정보를 포함해 접수일부터 <b>최대 1년</b> 보관해요.{userId && (requireAge
+          ? " 탈퇴하면 이 계정에 연결된 문의와 답변, 회신 이메일과 첨부 이미지도 삭제해요."
+          : " 탈퇴 시 작성자 정보와 회신 이메일, 첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관해요.")}</p>
         <a href="/privacy" target="_blank" rel="noopener noreferrer">개인정보처리방침</a> ·{" "}
         <a href="/terms" target="_blank" rel="noopener noreferrer">이용약관</a>
+        {requireAge && <label className="account-check">
+          <input type="checkbox" name="feedbackAge" required disabled={status === "sending"}
+            checked={ageConfirmed} onChange={e => setAgeConfirmed(e.target.checked)} />
+          [필수] 만 14세 이상입니다.
+        </label>}
         <label className="account-check">
           <input type="checkbox" name="emailConsent" checked={emailConsent} disabled={status === "sending"}
             onChange={e => { setEmailConsent(e.target.checked); setEmail(""); setTransferConsent(false); }} />
@@ -242,7 +257,7 @@ function SendPanel({ session, onClose, onSent, onBusy }) {
             placeholder="답변을 받을 이메일 주소" maxLength={200} disabled={status === "sending"}
             value={email} onChange={e => { setEmail(e.target.value); setTransferConsent(false); }} />
           {replyEmail && <>
-            <p>답변 메일을 보낼 때 {userId ? "회신 이메일 주소를" : "회신 이메일 주소와 답변 내용을"} 미국의 Plus Five Five, Inc. (Resend, privacy@resend.com)에 HTTPS로 전송해요.</p>
+            <p>답변 메일을 보낼 때 {userId ? "회신 이메일 주소를" : "회신 이메일 주소와 답변 내용을"} 미국의 Plus Five Five, Inc. (Resend, privacy@resend.com)에 HTTPS로 전송해요. 메일 발송 및 전송 기록은 일반 요금제 기준 최대 30일 보관해요.</p>
             <label className="account-check">
               <input type="checkbox" name="transferConsent" required disabled={status === "sending"}
                 checked={transferConsent} onChange={e => setTransferConsent(e.target.checked)} />

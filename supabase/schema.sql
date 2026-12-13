@@ -147,6 +147,12 @@ create table if not exists public.feedback (
 revoke all on public.feedback from anon, authenticated;
 grant insert on public.feedback to anon, authenticated;
 
+-- 기존 문의에는 동의 버전을 소급 기록하지 않는다.
+-- BEGIN FEEDBACK CONSENT
+alter table public.feedback add column if not exists consent_version text;
+grant insert (consent_version) on public.feedback to anon, authenticated;
+-- END FEEDBACK CONSENT
+
 alter table public.feedback enable row level security;
 
 -- 누구나 제출 가능. 단 역할별로 user_id 를 고정:
@@ -318,6 +324,7 @@ create policy "feedback_select_own" on public.feedback
 --  ② 첨부 경로는 반드시 **본인 폴더**(`<uid>/…`)여야 한다. 남의 경로를 적어 넣어도
 --     storage RLS 가 읽기를 막지만, 남의 파일을 자기 문의에 매달아 두는 것 자체를 여기서 끊는다.
 --  ③ 게스트(uid null)는 첨부할 수 없다 — 익명 업로드는 스토리지 남용의 문이 된다.
+-- BEGIN FEEDBACK CONSENT
 create or replace function public.feedback_validate()
 returns trigger
 language plpgsql
@@ -328,6 +335,8 @@ declare
   v_el  jsonb;
   v_p   text;
 begin
+  new.created_at  := now();
+  new.user_agent  := null;
   new.status      := 'received';
   new.reply       := null;
   new.replied_at  := null;
@@ -348,13 +357,28 @@ begin
       end if;
       v_p := v_el #>> '{}';
       -- 정확히 `<uid>/<파일명>` 한 단계. 상위 경로 탈출(`..`)과 남의 폴더를 모두 막는다.
-      if v_p !~ ('^' || v_uid::text || '/[A-Za-z0-9._-]{1,120}$') then
+      -- 신규 연결은 최근 업로드만 허용한다. 만료된 파일이 다시 연결되지 않도록 한다.
+      if v_p !~ ('^' || v_uid::text || '/[A-Za-z0-9._-]{1,120}$')
+         or not exists (
+           select 1 from storage.objects o
+           where o.bucket_id = 'feedback-attachments' and o.name = v_p
+             and o.created_at > now() - interval '1 hour'
+         ) then
         raise exception 'feedback_bad_attachment' using errcode = 'P0001';
       end if;
     end loop;
   end if;
+  new.email := nullif(btrim(new.email), '');
+  if new.email is not null or jsonb_array_length(new.attachments) > 0 then
+    if new.consent_version is distinct from 'privacy-v2' then
+      raise exception 'feedback_consent_required' using errcode = 'P0001';
+    end if;
+  else
+    new.consent_version := null;
+  end if;
   return new;
 end $$;
+-- END FEEDBACK CONSENT
 
 -- 운영자 답변이 달리면 상태·시각을 자동으로 맞춘다(대시보드에서 reply 만 채우면 된다).
 create or replace function public.feedback_touch_reply()
@@ -444,7 +468,7 @@ create policy "fb_attach_insert_own" on storage.objects
 --     어디에도 매달리지 못한 쓰레기다. 지울 권한이 없으면 스토리지에 영원히 남는다(Codex 지적).
 --  ② **탈퇴** — 방침이 약속한 '지체 없이 파기'를 지키려면 실제 파일이 사라져야 한다.
 --     SQL 로 storage.objects 행만 지우면 API 에서는 안 보여도 **실물 파일은 백엔드에 남는다.**
---     그래서 클라이언트가 Storage API 로 지운 뒤 delete_account() 를 부른다(cloud.js).
+--     클라이언트가 탈퇴 RPC 성공 후 Storage API 로 지운다(cloud.js).
 --
 -- 대가: 유저가 자기 문의의 첨부를 나중에 지울 수 있다(운영자가 증거를 잃을 수 있다).
 -- 자기 데이터를 지울 권리가 그보다 무겁다고 봤다 — 어차피 새 문의 알림 메일은 이미 갔다.
@@ -464,14 +488,14 @@ create policy "fb_attach_delete_own" on storage.objects
 -- 지체 없이 삭제된다")을 앱 안에서 바로 이행한다.
 --
 -- security definer 인 이유: auth.users 삭제는 service role 권한이 필요한데, 그 키를 브라우저에
--- 둘 수는 없다. 대신 **자기 자신만** 지울 수 있는 함수를 두고(대상은 JWT 의 auth.uid() 뿐 —
--- 인자가 없으므로 남의 계정을 지정할 방법이 아예 없다) authenticated 에만 실행 권한을 준다.
+-- 둘 수는 없다. 로그인한 사용자와 화면에서 확인한 계정이 같을 때만 탈퇴시킨다.
+-- 실행 권한은 authenticated 에만 준다.
 --
--- 피드백은 **내용을 남기고 작성자만 익명화**한다(방침: 접수일로부터 1년 보관).
--- 회신 이메일은 함께 지운다 — 떠난 사람의 연락처를 붙들고 있을 이유가 없다.
+-- 개정 시행 전에 탈퇴하면 문의 연결·연락처·첨부 참조를 지우고, 시행 후에는 연결된 문의 전체를 지운다.
 -- ============================================================
 
-create or replace function public.delete_account()
+-- BEGIN ACCOUNT CUTOFF
+create or replace function public.delete_account_confirmed(p_expected_user_id uuid, p_delete_feedback boolean)
 returns void
 language plpgsql
 security definer
@@ -479,23 +503,35 @@ set search_path = pg_catalog, pg_temp
 as $$
 declare
   v_uid uuid := auth.uid();
+  v_remove_feedback boolean := statement_timestamp() >= timestamptz '2027-01-13 00:00:00+09';
 begin
   if v_uid is null then
     raise exception 'not_authenticated' using errcode = 'P0001';
   end if;
+  if v_uid is distinct from p_expected_user_id then
+    raise exception 'account_changed' using errcode = 'P0001';
+  end if;
+  if p_delete_feedback is distinct from v_remove_feedback then
+    raise exception 'account_policy_changed' using errcode = 'P0001';
+  end if;
+
+  -- 문의 제출은 전송 제한 기록, 작성자 외래 키 순으로 처리한다. 탈퇴도 같은 순서로 잠근다.
+  if v_remove_feedback then
+    delete from public.feedback_throttle where bucket = 'u:' || v_uid::text;
+  end if;
+  -- 동시에 접수 중인 문의는 계정 삭제 전에 처리하거나 외래 키 검사에서 중단되어야 한다.
+  perform 1 from auth.users where id = v_uid for update;
 
   -- 동기화 데이터. auth.users 삭제의 on delete cascade 로도 지워지지만, 의도를 코드에 남긴다.
   delete from public.user_data where user_id = v_uid;
 
-  -- 문의 글: **내용(message)은 남기고** 작성자·회신 이메일·첨부 참조를 지운다.
-  --
-  -- 첨부 경로에는 uid 가 박혀 있다(`<uid>/…`). 그것까지 남기면 "작성자를 익명화했다"는 말이
-  -- 절반만 참이 된다 — 탈퇴한 사람의 문의들을 uid 로 다시 한 줄에 꿸 수 있기 때문이다(Codex 지적).
-  -- 실물 파일은 **이 RPC 가 성공한 뒤** 클라이언트가 Storage API 로 지운다(cloud.js deleteAccount).
-  -- 클라이언트는 그 경로 목록을 이 RPC 를 부르기 전에 미리 읽어 둔다(여기서 비워지므로).
-  update public.feedback
-     set user_id = null, email = null, attachments = '[]'::jsonb, updated_at = now()
-   where user_id = v_uid;
+  if v_remove_feedback then
+    delete from public.feedback where user_id = v_uid;
+  else
+    update public.feedback
+       set user_id = null, email = null, attachments = '[]'::jsonb, updated_at = now()
+     where user_id = v_uid;
+  end if;
 
   -- 첨부 **객체 행은 남긴다.** 여기서 지우면 실물 파일이 백엔드에 남는데(SQL 은 파일을 못 지운다)
   -- 그러면 아무도 그 존재를 알 수 없다. 대신 소유자만 끊어 두고, 클라이언트가 이 RPC 가 성공한 뒤
@@ -513,5 +549,16 @@ begin
   delete from auth.users where id = v_uid;
 end $$;
 
+revoke all on function public.delete_account_confirmed(uuid, boolean) from public, anon;
+grant execute on function public.delete_account_confirmed(uuid, boolean) to authenticated;
+
+-- 구 앱은 기존 보존 방식만 확인했다. 시행 후에는 account_policy_changed로 중단한다.
+create or replace function public.delete_account()
+returns void language sql security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+  select public.delete_account_confirmed(auth.uid(), false);
+$$;
 revoke all on function public.delete_account() from public, anon;
 grant execute on function public.delete_account() to authenticated;
+-- END ACCOUNT CUTOFF

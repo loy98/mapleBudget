@@ -33,3 +33,10 @@ label.account-check {
 .account-check input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 2px 0 0 }
 .feedback .account-notice { margin-bottom: 12px }
 .feedback .account-check { margin: 8px 0 4px }
+.policy-notice {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+.policy-notice a { color: var(--accent-strong); text-underline-offset: 3px }
