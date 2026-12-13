@@ -19,25 +19,36 @@ export function hasAnalyticsConsent() {
 
 function showPreferences() {
   const settings = document.getElementById("analytics-settings");
-  document.getElementById("usage-notice")?.remove();
-  const panel = document.createElement("aside");
+  const previous = document.getElementById("usage-notice");
+  previous?.close?.();
+  previous?.remove();
+  const beforeStart = Date.now() < effectiveAt;
+  const popup = !settings && !beforeStart;
+  const panel = document.createElement(popup ? "dialog" : "aside");
   panel.id = "usage-notice";
   panel.setAttribute("aria-label", "이용 통계 설정");
   const description = document.createElement("span");
-  panel.append(description);
+  const actions = document.createElement("div");
+  actions.className = "usage-actions";
+  panel.append(description, actions);
 
   function action(label, onClick) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
     button.addEventListener("click", onClick);
-    panel.append(button);
+    actions.append(button);
   }
 
   function choose(value) {
     try {
       localStorage.setItem(preferenceKey, value);
     } catch {
+      if (popup && value === "no") {
+        panel.close?.();
+        panel.remove();
+        return;
+      }
       description.textContent = "브라우저에서 설정을 저장할 수 없어 통계를 시작할 수 없습니다.";
       return;
     }
@@ -45,7 +56,6 @@ function showPreferences() {
     showPreferences();
   }
 
-  const beforeStart = Date.now() < effectiveAt;
   if (beforeStart) {
     description.textContent = "개인정보처리방침 개정 안내 · 12월 21일부터 동의한 경우에만 유입 경로와 계산기 이용 통계를 수집합니다.";
   } else if (privacySignal()) {
@@ -58,7 +68,18 @@ function showPreferences() {
     action("동의 철회", () => choose("no"));
   } else {
     if (!settings && readChoice() === "no") return;
-    description.textContent = (readChoice() === "no" ? "이용 통계 수집이 꺼져 있습니다. " : "") + "이용 통계 수집에 동의하시겠어요? 검색 유입과 사용률 분석을 위해 무작위 브라우저·방문 ID, 유입 경로와 첫 화면 구분, 로그인·계산기 사용 여부, 10초 체류와 빠른 이탈 여부, 방문 시각을 Supabase에 90일간 보관합니다. 거부해도 모든 기능을 이용할 수 있습니다.";
+    const heading = document.createElement("strong");
+    heading.id = "usage-heading";
+    heading.textContent = "더 나은 계산기를 위한 이용 통계";
+    panel.prepend(heading);
+    panel.setAttribute("aria-labelledby", heading.id);
+    description.id = "usage-description";
+    panel.setAttribute("aria-describedby", description.id);
+    description.textContent = (readChoice() === "no" ? "이용 통계 수집이 꺼져 있습니다. " : "")
+      + "서비스 개선을 위해 방문 경로와 계산기 이용 통계를 수집합니다. 동의하지 않아도 모든 기능을 이용할 수 있습니다.";
+    const details = document.createElement("small");
+    details.textContent = "무작위 브라우저·방문 ID, 첫 화면, 로그인·사용 여부, 방문 시각, 10초 체류와 빠른 이탈 여부를 90일간 보관합니다.";
+    description.append(details);
     action("거부", () => choose("no"));
     action("만 14세 이상 · 동의", () => choose("yes"));
   }
@@ -71,11 +92,28 @@ function showPreferences() {
     description.append(" ", link);
     if (beforeStart) action("닫기", () => panel.remove());
     document.body.prepend(panel);
+    if (popup) {
+      panel.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        choose("no");
+      });
+      panel.addEventListener("click", (event) => {
+        if (event.target !== panel) return;
+        const rect = panel.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) choose("no");
+      });
+      if (typeof panel.showModal === "function") panel.showModal();
+      else panel.setAttribute("open", "");
+    }
   }
 }
 
 if (typeof window !== "undefined" && /^(www\.)?maplemvpcalculator\.com$/.test(location.hostname)) {
   showPreferences();
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) showPreferences();
+  });
   window.addEventListener("storage", (event) => {
     if (event.key !== preferenceKey && event.key !== null) return;
     window.dispatchEvent(new Event("mvp-analytics-preference"));
