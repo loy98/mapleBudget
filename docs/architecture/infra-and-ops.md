@@ -15,6 +15,7 @@
 
 ## 보안 헤더 (public/_headers → Cloudflare 자동 적용)
 - **CSP** 설정 원본은 [배포 헤더](../../public/_headers)에서 관리한다.
+  - HTML에만 `no-transform`을 지정해 [Cloudflare의 자동 통계 스크립트 삽입](https://developers.cloudflare.com/web-analytics/get-started/)을 막는다. 앱의 선택 동의 통계와 JS·CSS 캐시 정책은 그대로 유지한다.
   - 인증과 데이터 요청은 Supabase를 사용한다. 아이콘은 maplestory.io, 첨부 미리보기는 blob URL, 문의 이미지 조회는 운영 프로젝트의 서명된 첨부 경로를 쓴다. 프로젝트 변경 시 `public/_headers`도 함께 갱신한다.
 - 추가: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`(geo/mic/cam 차단).
 - 프로덕션에서 헤더 적용·앱 로딩 실검증 완료. **CSP 수정 시 반드시 프로덕션에서 위반 없는지 확인**(잘못된 CSP=사이트 다운).
