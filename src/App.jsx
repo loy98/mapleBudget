@@ -1,3 +1,4 @@
+import { analytics } from "./lib/analytics.js";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { computeCalc } from "./lib/calc.js";
 import {
@@ -53,6 +54,12 @@ function ConflictModal({ onChoose }) {
         </div>
       </>
     </Modal>
+  );
+}
+
+function rowsChanged(previous, next) {
+  return previous.length !== next.length || next.some((row, index) =>
+    row !== previous[index] && Object.keys(row).some(key => String(row[key]) !== String(previous[index]?.[key]))
   );
 }
 
@@ -116,6 +123,8 @@ export default function App() {
     setCalcState, setMyItems, setLedger,
     suspended: !!restoreNeedsReload,
   });
+  const loggedIn = !!session?.user;
+  useEffect(() => { analytics?.login(loggedIn); }, [loggedIn]);
 
   // 거래 기록의 13주 누적 실적. 거래일마다 그 날 유효했던 마일리지 규칙을 적용해야
   // 거래 기록·예상 탭이 내는 누적과 계산기가 쓰는 누적이 일치한다(ForecastTab 과 같은 식).
@@ -145,9 +154,21 @@ export default function App() {
   // 사용자 직접 편집용 setter. withRowKeys로 안정 key를 부여하고, markUserTouched로 '사용자가 손댔음'을 기록
   // → 최초 로그인 병합에서 거래 없이 설정/아이템만 바꾼 게스트의 데이터도 보호(P1-4). config/sync 프로그램적
   //   변경은 훅이 setCalcState/setMyItems를 직접 호출하므로 여기 표시가 붙지 않는다.
-  const setSettings = (patch) => { markUserTouched(); setCalcState((s) => ({ ...s, settings: { ...s.settings, ...patch } })); };
-  const setCharges = (charges) => { markUserTouched(); setCalcState((s) => ({ ...s, charges: withRowKeys(charges) })); };
-  const setItems = (items) => { markUserTouched(); setCalcState((s) => ({ ...s, items: withRowKeys(items) })); };
+  const setSettings = (patch) => {
+    markUserTouched();
+    if (Object.keys(patch).some(key => String(settings[key]) !== String(patch[key]))) analytics?.use();
+    setCalcState((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
+  };
+  const setCharges = (next) => {
+    markUserTouched();
+    if (rowsChanged(charges, next)) analytics?.use();
+    setCalcState((s) => ({ ...s, charges: withRowKeys(next) }));
+  };
+  const setItems = (next) => {
+    markUserTouched();
+    if (rowsChanged(items, next)) analytics?.use();
+    setCalcState((s) => ({ ...s, items: withRowKeys(next) }));
+  };
   const applyMyItems = (arr) => { markUserTouched(); setMyItems(normalizeMyItems(arr)); };
   // 아이템 삭제는 목록에서 빼는 것만으로 부족하다 — 그 아이템을 아직 가진 기기가 다음 접속 때 되살린다.
   // `ledger.deleted` 에 `item:<id>` 표식을 남겨야 전파된다(B-2b). ledger 도 함께 갱신되므로 App 이 소유한다.

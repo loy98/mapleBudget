@@ -2,11 +2,43 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
+function servePublicDocuments(server) {
+  server.middlewares.use((req, _res, next) => {
+    if (req.url) {
+      req.url = req.url.replace(/^\/(guide|privacy|terms)\/?(?=\?|$)/, "/$1.html");
+    }
+    next();
+  });
+}
+
 export default defineConfig({
+  build: {
+    rollupOptions: {
+      input: { main: "index.html", analytics: "src/lib/analytics.js" },
+      output: {
+        entryFileNames: (chunk) => chunk.name === "analytics" ? "analytics.js" : "assets/[name]-[hash].js",
+      },
+    },
+  },
   plugins: [
+    {
+      name: "public-document-routes",
+      configureServer(server) {
+        server.middlewares.use((req, _res, next) => {
+          if (req.url === "/analytics.js") req.url = "/src/lib/analytics.js";
+          next();
+        });
+        servePublicDocuments(server);
+      },
+      configurePreviewServer: servePublicDocuments,
+    },
+
     react(),
     VitePWA({
       registerType: "autoUpdate",
+      workbox: {
+        navigateFallbackDenylist: [/^\/(guide|privacy|terms)(?:\.html)?\/?(?:\?|$)/],
+      },
       includeAssets: ["favicon.svg"],
       manifest: {
         name: "메이플 MVP작 효율 계산기",
