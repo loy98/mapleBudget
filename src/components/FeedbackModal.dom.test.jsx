@@ -83,6 +83,7 @@ afterEach(async () => {
 it.each([null, SESSION])("개정 후에는 연령 확인 전까지 문의를 전송하지 않는다 (%j)", async (session) => {
   Date.now.mockReturnValue(Date.parse("2027-01-13T00:00:00+09:00"));
   await render({ session });
+  if (session) expect(has("탈퇴하면 이 계정에 연결된 문의와 답변, 첨부 이미지도 삭제")).toBe(true);
   await type(container.querySelector("textarea"), "문의");
   await click("보내기");
   expect(submitFeedback).not.toHaveBeenCalled();
@@ -97,7 +98,8 @@ describe("게스트", () => {
     await render({ session: null });
     expect(btn("내 문의")).toBeUndefined();
     expect(container.querySelector('input[type="file"]')).toBeNull();
-    expect(has("로그인")).toBe(true);
+    expect(has("비로그인 문의는 답변을 확인할 수 없어요")).toBe(true);
+    expect(has("먼저 로그인")).toBe(true);
   });
 
   it("문의는 보낼 수 있다 (첨부 없이)", async () => {
@@ -107,15 +109,27 @@ describe("게스트", () => {
     expect(submitFeedback).toHaveBeenCalledTimes(1);
     expect(submitFeedback.mock.calls[0][0]).toMatchObject({ expectedUserId: null, message: "게스트 문의", attachments: [] });
     expect(has("소중한 의견 감사합니다")).toBe(true);
+    expect(has("나중에 로그인해도 답변을 확인할 수 없어요")).toBe(true);
+  });
+});
+
+it.each([null, SESSION])("이메일 회신 중단 중에는 회신을 신청하거나 주소를 전송하지 않는다 (%j)", async (session) => {
+  await render({ session });
+  expect(has("이메일 회신은 잠시 중단")).toBe(true);
+  expect(has("본문과 사진에는 연락처")).toBe(true);
+  expect(container.querySelector('input[type="email"], [name="emailConsent"], [name="transferConsent"]')).toBeNull();
+  if (session) expect(has("내 문의 탭에서 확인")).toBe(true);
+  await type(container.querySelector("textarea"), "문의");
+  await click("보내기");
+  expect(submitFeedback).toHaveBeenCalledWith({
+    expectedUserId: session?.user.id ?? null, message: "문의", category: "suggestion",
+    attachments: [], attachmentConsent: false,
   });
 });
 
 it.each([null, { user: { id: "u-2" } }])("계정 변경 시 작성 중인 문의와 동의를 초기화한다", async (session) => {
   await render({ session: SESSION });
   await type(container.querySelector("textarea"), "개인 문의");
-  await toggle("emailConsent");
-  await type(container.querySelector('input[type="email"]'), "reply@example.com");
-  await toggle("transferConsent");
   await pickFiles([file("a.png", "image/png", 10)]);
   await render({ session: { ...SESSION } });
   expect(container.querySelector("textarea").value).toBe("개인 문의");
@@ -141,7 +155,7 @@ it("첨부 업로드 중 계정이 바뀌면 기존 문의를 제출하지 않�
 });
 
 describe("첨부 (로그인)", () => {
-  it("회신과 이미지 동의는 독립적이며 철회하면 첨부와 입력한 이메일을 보내지 않는다", async () => {
+  it("이미지 동의를 철회하면 첨부를 전송하지 않는다", async () => {
     await render({ session: SESSION });
     expect(container.querySelector('input[type="email"]')).toBeNull();
     expect(container.querySelector('input[type="file"]')).toBeNull();
@@ -151,57 +165,16 @@ describe("첨부 (로그인)", () => {
       expect(container.querySelector(`a[href="${href}"][target="_blank"][rel="noopener noreferrer"]`)).toBeTruthy();
     }
     await type(container.querySelector("textarea"), "문의");
-    await toggle("emailConsent");
-    expect(container.querySelector('input[type="email"]').value).toBe("");
-    await type(container.querySelector('input[type="email"]'), "reply@example.com");
+    expect(has("첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관")).toBe(true);
     await pickFiles([file("a.png", "image/png", 10)]);
-    await click("보내기");
-    expect(uploadFeedbackAttachments).not.toHaveBeenCalled();
     await toggle("imageConsent");
-    await toggle("emailConsent");
+    expect(container.querySelector('input[type="file"]')).toBeNull();
     await click("보내기");
     expect(uploadFeedbackAttachments).not.toHaveBeenCalled();
     expect(submitFeedback).toHaveBeenCalledWith({
       expectedUserId: SESSION.user.id,
-      message: "문의", category: "suggestion", email: "", attachments: [],
-      emailConsent: false, transferConsent: false, attachmentConsent: false,
+      message: "문의", category: "suggestion", attachments: [], attachmentConsent: false,
     });
-  });
-
-  it("회신 이메일에 동의한 경우 입력한 주소만 전달한다", async () => {
-    await render({ session: SESSION });
-    await type(container.querySelector("textarea"), "문의");
-    await toggle("emailConsent");
-    await type(container.querySelector('input[type="email"]'), "reply@example.com");
-    expect(has("Plus Five Five, Inc.")).toBe(true);
-    expect(has("문의 번호")).toBe(false);
-    expect(has("답변 내용을")).toBe(false);
-    expect(has("첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관")).toBe(true);
-    expect(btn("보내기").disabled).toBe(true);
-    await toggle("transferConsent");
-    expect(btn("보내기").disabled).toBe(false);
-    await type(container.querySelector('input[type="email"]'), "other@example.com");
-    expect(btn("보내기").disabled).toBe(true);
-    await toggle("transferConsent");
-    await click("보내기");
-    expect(submitFeedback.mock.calls[0][0]).toMatchObject({
-      email: "other@example.com", emailConsent: true, transferConsent: true, attachmentConsent: false,
-    });
-  });
-
-  it("게스트가 국외 이전을 거부하고 이메일을 지우면 회신 없이 문의할 수 있다", async () => {
-    await render({ session: null });
-    await type(container.querySelector("textarea"), "문의");
-    await toggle("emailConsent");
-    const email = container.querySelector('input[type="email"]');
-    await type(email, "reply@example.com");
-    expect(has("답변 내용을")).toBe(true);
-    expect(has("문의 번호")).toBe(false);
-    await click("보내기");
-    expect(submitFeedback).not.toHaveBeenCalled();
-    await type(email, "");
-    await click("보내기");
-    expect(submitFeedback.mock.calls[0][0].email).toBe("");
   });
 
   it("이미지를 고르면 썸네일이 붙고, 규칙 위반은 사유를 알린다", async () => {
@@ -233,7 +206,7 @@ describe("첨부 (로그인)", () => {
 
     expect(order).toEqual(["upload", "insert"]);
     expect(submitFeedback.mock.calls[0][0]).toMatchObject({
-      attachments: ["u-1/x.png"], emailConsent: false, transferConsent: false, attachmentConsent: true,
+      attachments: ["u-1/x.png"], attachmentConsent: true,
     });
   });
 

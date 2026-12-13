@@ -64,26 +64,28 @@ export async function fetchAppConfig() {
 // 반환: { error } — 성공이면 error=null. 클라우드 비활성이면 error에 사유를 담아 호출부가 안내.
 export async function submitFeedback({
   expectedUserId = null,
-  message, category, email, attachments, emailConsent, transferConsent, attachmentConsent,
+  message, category, email, attachments, attachmentConsent,
 } = {}) {
   if (!supabase) return { error: new Error("cloud-disabled") };
+  // 이전 호출자가 회신을 신청해도 주소를 전송하거나 신청이 접수된 것처럼 처리하지 않는다.
+  if (String(email ?? "").trim()) return { error: new Error("email-paused") };
   const msg = String(message ?? "").trim();
   if (!msg) return { error: new Error("empty") };
   const row = {
     user_id: expectedUserId,
     message: msg.slice(0, 4000),
     category: category ? String(category).slice(0, 40) : null,
-    email: String(email ?? "").trim().slice(0, 200) || null,
     attachments: Array.isArray(attachments) ? attachments.slice(0, ATTACH_MAX_FILES) : [],
   };
-  // 동의를 받은 항목이 실제로 제출될 때만 버전을 기록한다. 접수 시각은 서버가 정한다.
-  if ((row.email && (emailConsent !== true || transferConsent !== true)) ||
-      (row.attachments.length && attachmentConsent !== true)) {
-    return { error: new Error("consent-required") };
+  if (row.attachments.length) {
+    if (attachmentConsent !== true) return { error: new Error("consent-required") };
+    row.consent_version = "privacy-v2";
   }
-  if (row.email || row.attachments.length) row.consent_version = "privacy-v2";
   const { error } = await supabase.from("feedback").insert(row);
   if (error?.code === "42501") return { error: new Error("account-changed") };
+  if (error && String(error.message || "").includes("feedback_email_paused")) {
+    return { error: new Error("email-paused") };
+  }
   // DB 트리거(feedback_rate_limit)가 던지는 토큰을 안정적인 사유 코드로 바꿔 UI에 넘긴다.
   if (error && String(error.message || "").includes("feedback_consent_required")) {
     return { error: new Error("consent-required") };
