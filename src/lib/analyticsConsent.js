@@ -44,7 +44,16 @@ function showPreferences() {
     try {
       localStorage.setItem(preferenceKey, value);
     } catch {
-      if (popup && value === "no") {
+      if (value === "no") {
+        try { localStorage.removeItem(preferenceKey); } catch { /* 저장소 접근 차단 */ }
+        window.dispatchEvent(new Event("mvp-analytics-preference"));
+        if (!popup) {
+          description.textContent = hasAnalyticsConsent()
+            ? "철회를 저장할 수 없습니다. 브라우저에서 사이트 데이터를 삭제해 주세요."
+            : "통계 수집을 중단했습니다. 저장 공간 부족으로 다음 방문에 다시 물을 수 있습니다.";
+          actions.replaceChildren();
+          return;
+        }
         panel.close?.();
         panel.remove();
         return;

@@ -1,4 +1,7 @@
-import { useState, useRef, useLayoutEffect, useId } from "react";
+import { useState, useRef, useLayoutEffect, useEffect, useId } from "react";
+
+// 서버에서 정적 마크업을 만들 때는 측정할 레이아웃이 없다.
+const useMeasureEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 // ===== 진행률 링 (SVG) — 목표 대비 진행도 시각화 =====
 export function ProgressRing({ pct, size = 150, stroke = 14, children }) {
@@ -29,7 +32,7 @@ export function Sparkline({ data = [], labels = [], height = 88, pad = 6, mode =
   const [w, setW] = useState(600);
   const [hover, setHover] = useState(-1);
   const gid = "spk" + useId().replace(/:/g, ""); // Hook은 조기 반환 이전에 무조건 호출
-  useLayoutEffect(() => {
+  useMeasureEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const update = () => setW(Math.max(1, Math.round(el.clientWidth || 600)));

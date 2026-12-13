@@ -1,14 +1,17 @@
-import { analytics } from "./lib/analytics.js";
+import { pooledCost } from "./lib/creditShop.js";
+import { composeItems } from "./lib/items.js";
 import { useState, useMemo, useEffect, useRef } from "react";
+import { buildInstallments, installmentDates } from "./lib/installments.js";
 import { computeCalc } from "./lib/calc.js";
 import {
   loadCalcState, saveCalcState, loadMyItems, saveMyItems,
   loadLedger, saveLedger, exportAll, importAll, withRowKeys, markUserTouched, normalizeMyItems, deleteMyItem, addMyItems,
-  lockAccountWrites,
+  lockAccountWrites, serializeCalcState,
 } from "./lib/storage.js";
 import { cloudEnabled } from "./lib/cloud.js";
 import { useCloudSync } from "./lib/useCloudSync.js";
-import { cumNow, hasLedgerEntries } from "./lib/ledger.js";
+import { todayStr, dateOf } from "./lib/util.js";
+import { currentMvp, remainingMvpAt, hasLedgerEntries } from "./lib/ledger.js";
 import { rulesAt } from "./lib/constants.js";
 import CalcTab from "./components/CalcTab.jsx";
 import LogTab from "./components/LogTab.jsx";
@@ -25,6 +28,7 @@ import StorageAlert from "./components/StorageAlert.jsx";
 import ToastHost from "./components/ui/Toast.jsx";
 import RestoreReloadModal from "./components/RestoreReloadModal.jsx";
 import { toast, queueToast, flushQueuedToast } from "./lib/toast.js";
+import { analytics } from "./lib/analytics.js";
 
 // 후원 수단이 하나도 설정돼 있지 않으면 진입점 자체를 감춘다(빈 모달을 열게 두지 않는다).
 // 설정은 상수라 렌더마다 같다 → 모듈 스코프에서 한 번만 계산.
@@ -39,18 +43,25 @@ const TABS = [
 // 최초 로그인 병합 충돌 선택 모달(네이티브 confirm 대체 — 앱 테마·테스트 가능). 모듈 스코프(리마운트 방지).
 // onClose 를 주지 않는다 = Esc·배경 클릭으로 닫히지 않음. 어느 쪽 데이터를 쓸지 반드시 골라야 하므로
 // '그냥 닫기'라는 선택지가 존재하면 안 된다(닫으면 무엇을 적용할지 정의되지 않는다).
-function ConflictModal({ onChoose }) {
+function ConflictModal({ onChoose, fields }) {
   return (
     <Modal label="클라우드 설정 병합 선택">
       <>
-        <div className="modal-title">클라우드에 저장된 설정이 있어요</div>
-        <p className="modal-body">
-          이 기기의 설정/자주 쓰는 아이템과 클라우드에 저장된 것이 서로 달라요. 어느 쪽을 쓸까요?
-          <br /><span className="muted">※ 거래 기록은 어느 쪽을 고르든 모두 합쳐집니다.</span>
-        </p>
+        <div className="modal-title">{fields ? "두 기기에서 같은 항목을 수정했어요" : "클라우드에 저장된 설정이 있어요"}</div>
+        {fields ? (
+          <p className="modal-body">
+            {fields.slice(0, 4).join(", ")}{fields.length > 4 && ` 외 ${fields.length - 4}개`}
+            <br />위 항목에 어느 쪽 값을 쓸까요? 다른 변경 사항은 모두 합쳐집니다.
+          </p>
+        ) : (
+          <p className="modal-body">
+            계산기 설정과 양쪽에 있는 같은 아이템에 어느 쪽 값을 쓸까요?
+            <br /><span className="muted">거래 기록과 한쪽에만 있는 아이템은 모두 합쳐집니다.</span>
+          </p>
+        )}
         <div className="modal-actions">
-          <button className="btn" onClick={() => onChoose(true)}>클라우드 설정 사용</button>
-          <button className="btn ghost" onClick={() => onChoose(false)}>이 기기 설정 사용</button>
+          <button className="btn" onClick={() => onChoose(true)}>{fields ? "클라우드 값 사용" : "클라우드 설정 사용"}</button>
+          <button className="btn ghost" onClick={() => onChoose(false)}>{fields ? "이 기기 값 사용" : "이 기기 설정 사용"}</button>
         </div>
       </>
     </Modal>
@@ -64,12 +75,13 @@ function rowsChanged(previous, next) {
 }
 
 export default function App() {
-  const [tab, setTab] = useState("calc");
+  const [screen, setTab] = useState("calc");
+  const tab = screen === "entry" ? "log" : screen;
   const [{ settings, charges, items }, setCalcState] = useState(loadCalcState);
   const [myItems, setMyItems] = useState(loadMyItems);
   const [ledger, setLedger] = useState(loadLedger);
   const [modal, setModal] = useState(null); // null | "help" | "feedback"
-  // 복원은 됐는데 알림을 새로고침 너머로 넘기지 못한 상태. { warnings } — 편집을 봉쇄하는 모달을 띄운다.
+  // 복원 성공부터 새로고침까지 이전 메모리 상태가 다시 저장되지 않게 막는다.
   const [restoreNeedsReload, setRestoreNeedsReload] = useState(null);
   // 테마 모드: "system"(기본) | "light" | "dark". public/theme-init.js 가 최초 flash 없이 선반영.
   // "system" 은 OS 설정(prefers-color-scheme)을 따르고, OS 가 바뀌면 실시간으로 따라간다.
@@ -124,15 +136,25 @@ export default function App() {
     suspended: !!restoreNeedsReload,
   });
   const loggedIn = !!session?.user;
+  const accountKey = session?.user?.id ?? "guest";
+  const importReader = useRef(null);
+  useEffect(() => () => {
+    // 파일을 읽는 중 계정이 바뀌거나 다른 탭에서 먼저 복원했다.
+    importReader.current?.abort();
+    importReader.current = null;
+  }, [accountKey, restoreFromOtherTab]);
   useEffect(() => { analytics?.login(loggedIn); }, [loggedIn]);
 
   // 거래 기록의 13주 누적 실적. 거래일마다 그 날 유효했던 마일리지 규칙을 적용해야
   // 거래 기록·예상 탭이 내는 누적과 계산기가 쓰는 누적이 일치한다(ForecastTab 과 같은 식).
+  const ledgerItems = useMemo(() => composeItems(catalog, myItems).items, [catalog, myItems]);
   const mileageROf = useMemo(
     () => (b) => (rulesAt(ruleHistory, b && b.date).mileageRate || 0) / 100,
     [ruleHistory]
   );
-  const ledgerCum = useMemo(() => cumNow(ledger, mileageROf), [ledger, mileageROf]);
+  const ledgerToday = todayStr();
+  const mvp = useMemo(() => currentMvp(ledger, mileageROf, ruleHistory, dateOf(ledgerToday)), [ledger, mileageROf, ruleHistory, ledgerToday]);
+  const ledgerCum = mvp.sum;
 
   // 계산기가 실제로 쓰는 설정. '내 기록' 모드면 '현재 누적 실적'을 원장에서 끌어온다.
   // settings.curAchieved(직접 입력값)는 지우지 않고 보존한다 — 모드를 되돌리면 그대로 돌아온다.
@@ -144,12 +166,31 @@ export default function App() {
   // 파생 계산 (기존 render()의 순수 버전). rules 는 app_config 에서 오거나 constants 폴백.
   const calc = useMemo(() => computeCalc(calcSettings, charges, items, rules), [calcSettings, charges, items, rules]);
 
+  const splitPlan = useMemo(() => {
+    if (calc.installments === 1) return null;
+    const today = dateOf(ledgerToday);
+    const last = installmentDates(settings.months, today).at(-1);
+    const retained = settings.curSource === "ledger" ? remainingMvpAt(mvp, last, ruleHistory, today) : calc.cur;
+    const needed = Math.max(0, Math.ceil(calc.target - retained));
+    const rows = buildInstallments(settings, charges, items, rules, needed, today);
+    const total = rows.reduce((sum, row) => sum + row.amount, 0);
+    const pool = pooledCost(rows, settings, items);
+    const cost = pool.cost;
+    // 예상 탭은 계획 전체의 가중 평균 단가, 새 거래는 오늘 회차의 할인율을 쓴다.
+    const forecast = total > 0
+      ? { ...calc, optPer10k: cost / total * 10000, optMethodName: "분할 충전 평균" }
+      : calc;
+    return { needed, retained, rows, total, cost, pool, forecast };
+  }, [calc, settings, charges, items, rules, mvp, ruleHistory, ledgerToday]);
+
   // 로컬 자동 저장 (게스트/로그인 공통 캐시)
   // 반드시 블록 본문으로 둔다 — save* 는 성공 여부(boolean)를 반환하므로, 화살표 축약형이면
   // 그 값이 useEffect 의 cleanup 으로 해석되어 React 가 던진다.
   useEffect(() => { saveCalcState(settings, charges, items); }, [settings, charges, items]);
   useEffect(() => { saveMyItems(myItems); }, [myItems]);
   useEffect(() => { saveLedger(ledger); }, [ledger]);
+  // 브라우저 저장 공간이 부족해도 마지막으로 화면에서 편집한 데이터까지 백업한다.
+  const exportCurrent = () => exportAll({ calc: serializeCalcState(settings, charges, items), my_items: myItems, ledger });
 
   // 사용자 직접 편집용 setter. withRowKeys로 안정 key를 부여하고, markUserTouched로 '사용자가 손댔음'을 기록
   // → 최초 로그인 병합에서 거래 없이 설정/아이템만 바꾼 게스트의 데이터도 보호(P1-4). config/sync 프로그램적
@@ -206,9 +247,17 @@ export default function App() {
 
   const onImportFile = (e) => {
     const f = e.target.files[0];
-    if (!f) return;
+    if (!f || restoreNeedsReload || restoreFromOtherTab) return;
+    importReader.current?.abort();
     const reader = new FileReader();
+    importReader.current = reader;
+    reader.onerror = () => {
+      importReader.current = null;
+      toast.error("백업 파일을 읽지 못했어요. 파일을 확인하고 다시 시도해 주세요.");
+    };
     reader.onload = () => {
+      if (importReader.current !== reader) return;
+      importReader.current = null;
       const r = importAll(reader.result);
       if (r.ok) {
         // 복원은 곧바로 새로고침해야 한다 — 복원본은 저장소에 들어갔지만 메모리의 React 상태는 아직 옛것이라,
@@ -216,20 +265,11 @@ export default function App() {
         // 그런데 새로고침은 지금 띄운 토스트도 함께 지운다 → 알림을 저장소로 넘겨 새로고침 뒤에 띄운다.
         // 경고가 있으면 sticky: 경고를 삼키면 "복원 완료"만 보고 데이터가 빠진 걸 나중에야 안다(B-6).
         const warnings = r.warnings || [];
+        // reload()가 지연되거나 무시되더라도 로컬 쓰기와 업로드는 즉시 멈춰야 한다.
+        lockAccountWrites();
+        setRestoreNeedsReload({ warnings });
         const queued = queueToast("success", "복원 완료.", { detail: warnings, sticky: warnings.length > 0 });
-        if (!queued) {
-          // 알림을 새로고침 너머로 넘길 수 없다 → 여기서 바로 새로고침하면 경고가 통째로 사라진다.
-          // 그렇다고 안내만 하면 새로고침 전에 상태가 바뀔 수 있고, 그러면 자동저장이
-          // **옛 메모리 상태로 방금 복원한 데이터를 덮어쓴다.** 위험은 사용자 편집만이 아니다 —
-          // app_config 적용·클라우드 최초 동기화·충돌 병합 같은 프로그램적 변경도 같은 일을 한다.
-          // 그래서 세 겹으로 막는다:
-          //  ① 저장소 쓰기 잠금(어떤 경로로 setState 가 일어나도 복원본은 안전하다)
-          //  ② useCloudSync 중단(스테일 메모리가 클라우드로 올라가지 않는다 — 잠금이 못 막는 곳)
-          //  ③ 닫을 수 없는 모달(사용자 편집 봉쇄 + 나갈 길은 새로고침 하나)
-          lockAccountWrites();
-          setRestoreNeedsReload({ warnings });
-          return;
-        }
+        if (!queued) return;
         // 새로고침이 막힌 환경이면(throw/무동작) 최소한 지금 화면에라도 띄운다 — 침묵보다 낫다.
         try { location.reload(); } catch { flushQueuedToast(); }
       } else {
@@ -254,11 +294,11 @@ export default function App() {
           <button className="hbtn" onClick={() => setModal("feedback")} aria-label="피드백" title="피드백">
             <IconChat className="hbtn-ico" /><span className="hbtn-lbl">피드백</span>
           </button>
-          <AuthBar session={session} syncState={syncState} flushPendingUpload={flushPendingUpload} />
+          <AuthBar session={session} syncState={syncState} flushPendingUpload={flushPendingUpload} onExport={exportCurrent} />
         </div>
       </header>
 
-      <StorageAlert />
+      <StorageAlert onExport={exportCurrent} />
 
       {/* 탭 줄 오른쪽에 후원 버튼. 헤더(로그인·테마·도움말)보다 한 칸 아래라 헤더가 붐비지 않으면서도
           첫 화면에서 바로 보인다. */}
@@ -279,6 +319,7 @@ export default function App() {
 
       {tab === "calc" && (
         <CalcTab
+          key={accountKey}
           settings={settings} setSettings={setSettings}
           charges={charges} setCharges={setCharges}
           items={items} setItems={setItems}
@@ -290,25 +331,25 @@ export default function App() {
           chargeMethods={chargeOptions}
           calc={calc}
           tiers={rules.tiers}
-          ledgerCum={ledgerCum}
+          splitPlan={splitPlan} ledgerCum={ledgerCum}
           hasLedger={hasLedgerEntries(ledger)}
         />
       )}
       {tab === "log" && (
-        <LogTab ledger={ledger} setLedger={setLedger} myItems={myItems} calc={calc} tiers={rules.tiers} ruleHistory={ruleHistory} />
+        <LogTab key={accountKey} startEntry={screen === "entry"} ledger={ledger} setLedger={setLedger} myItems={ledgerItems} calc={splitPlan?.rows[0].calc ?? calc} tiers={rules.tiers} ruleHistory={ruleHistory} />
       )}
-      {tab === "fore" && <ForecastTab ledger={ledger} calc={calc} tiers={rules.tiers} ruleHistory={ruleHistory} />}
+      {tab === "fore" && <ForecastTab key={accountKey} initialTier={settings.tierSel} onAddEntry={() => setTab("entry")} ledger={ledger} calc={splitPlan?.forecast ?? calc} tiers={rules.tiers} ruleHistory={ruleHistory} />}
 
       <footer className="site">
         <div className="backupbar" style={{ justifyContent: "center" }}>
-          <button className="btn ghost sm" onClick={exportAll}>데이터 내보내기 (백업)</button>
+          <button className="btn ghost sm" onClick={exportCurrent}>데이터 내보내기 (백업)</button>
           <button className="btn ghost sm" onClick={() => fileRef.current.click()}>데이터 가져오기 (복원)</button>
           <input ref={fileRef} type="file" accept="application/json" style={{ display: "none" }} onChange={onImportFile} />
         </div>
         <p>
           {cloudEnabled
-            ? "로그인하면 기기 간 자동 동기화됩니다. 로그인 없이는 이 브라우저(localStorage)에만 저장됩니다."
-            : "모든 데이터는 이 브라우저(localStorage)에만 저장됩니다. 기기 변경 시 내보내기/가져오기를 사용하세요."}
+            ? "로그인하면 계산 설정과 거래 기록을 계정에 동기화해요. 비로그인 기록은 이 브라우저에 저장돼요."
+            : "계산 설정과 거래 기록은 이 브라우저에 저장됩니다. 기기 변경 시 내보내기/가져오기를 사용하세요."}
         </p>
         {DONATE_ENABLED && (
           <p className="donate-foot">
@@ -322,7 +363,7 @@ export default function App() {
         <p className="legal-links">
           <a href="/guide">엠작 가이드</a>
           <span aria-hidden="true"> · </span>
-          <a href="/privacy">개인정보처리방침</a>
+          <a href="/privacy"><strong>개인정보처리방침</strong></a>
           <span aria-hidden="true"> · </span>
           <a href="/terms">이용약관</a>
         </p>
@@ -343,7 +384,7 @@ export default function App() {
           onReload={() => location.reload()}
         />
       )}
-      {conflictPrompt && <ConflictModal onChoose={conflictPrompt.onChoose} />}
+      {conflictPrompt && <ConflictModal {...conflictPrompt} />}
       {modal === "help" && <HelpModal onClose={() => setModal(null)} />}
       {modal === "feedback" && <FeedbackModal session={session} onClose={() => setModal(null)} />}
       {modal === "donate" && <DonateModal onClose={() => setModal(null)} />}

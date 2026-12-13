@@ -1,0 +1,32 @@
+.entry-form .entry-heading,.entry-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.entry-form .entry-heading{justify-content:space-between;font-size:14px}
+.entry-form .entry-heading h2,.entry-form .entry-heading h3{margin:0}
+.entry-heading h3{font-size:15px}
+.entry-types,.entry-row{display:grid;gap:12px}
+.entry-types{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:18px}
+.entry-types button{display:flex;align-items:center;gap:9px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);font:600 14px var(--font-body);padding:14px;border-radius:var(--r);cursor:pointer}
+.entry-types button:is(:hover,:focus-visible){border-color:var(--accent);background:var(--accent-faint)}
+.entry-types svg{color:var(--accent-strong);width:19px;height:19px}
+.entry-types button span{margin-left:auto;color:var(--accent-strong);font-size:18px}
+.entry-group,.entry-help{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.entry-row{margin-top:14px;align-items:start;grid-template-columns:repeat(3,minmax(0,1fr)) 32px}
+.entry-buys{grid-template-columns:2fr .7fr 1.2fr 1.3fr 32px}
+.entry-sells{grid-template-columns:2fr .7fr 1.2fr 32px}
+.entry-spends{grid-template-columns:1fr 2fr 32px}
+.entry-row>*,.entry-row .entry-payment label{min-width:0;margin:0;display:grid;gap:6px;color:var(--sub);font-size:13px}
+.entry-row .del{display:block;align-self:start;margin-top:24px;width:32px;height:36px;font-size:18px}
+.entry-row output{color:var(--txt);font:600 16px var(--font-num);line-height:38px}
+.entry-actions{margin-top:20px}
+.entry-help{font-size:14px;color:var(--sub);line-height:1.65;word-break:keep-all}
+.entry-help summary{font-weight:600;cursor:pointer}
+.entry-help p{margin:10px 0 0}
+@media(max-width:760px){
+  .entry-types,.entry-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .entry-types button{gap:6px;padding:10px 8px;font-size:13px}
+  .entry-types svg{width:16px;height:16px}
+  .entry-row{position:relative;padding-right:32px}
+  .entry-row+.entry-row{border-top:1px solid var(--line);padding-top:12px}
+  .entry-row .entry-name,.entry-row .entry-payment,.entry-spends label{grid-column:1/-1}
+  .entry-row .del{position:absolute;right:-5px;top:0}
+  .entry-row+.entry-row .del{top:12px}
+}

@@ -1,0 +1,37 @@
+.grade-drop {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  word-break: keep-all;
+}
+details.grade-drop > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  list-style: none;
+  padding: 10px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sub);
+  cursor: pointer;
+}
+.grade-drop summary::-webkit-details-marker { display: none }
+.grade-drop strong { color: var(--accent-strong); font-weight: 700 }
+details.grade-drop > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--sub);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  margin: 0 4px 4px auto;
+}
+details.grade-drop[open] > summary::after { transform: rotate(225deg); margin-bottom: -4px }
+.grade-drop p { margin: 8px 0 0; line-height: 1.65; color: var(--sub) }
+.grade-drop p b { color: var(--txt) }
+.forecast-settings .grade-drop summary span { flex-basis: 100% }
+@media (max-width: 460px) {
+  .grade-drop summary span { flex-basis: 100% }
+}

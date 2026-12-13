@@ -73,8 +73,9 @@ npx supabase functions deploy feedback-notify --no-verify-jwt
 | HTTP Headers | `Content-Type: application/json` , **`x-webhook-secret: 위에서 정한 난수`** |
 
 동작:
-- **Insert** → 운영자(`FEEDBACK_NOTIFY_TO`)에게 "새 문의" 메일.
-- **Update** → `reply` 가 새로 채워졌고 회신 이메일이 있으면 **문의자**에게 "답변 등록" 메일.
+- **Insert** 시 운영자(`FEEDBACK_NOTIFY_TO`)에게 접수 사실만 알린다. 본문과 연락처, 첨부는 대시보드에서 확인한다.
+- **Update** 시 답변이 새로 등록되고 회신 이메일이 있으면 회원에게는 ‘내 문의’로 안내하고 게스트에게는 답변을 보낸다. 원래 문의는 포함하지 않는다.
+- 현행 테이블에는 `consent_version` 열이 없다. 추후 이 열을 추가하면 해당 값이 `privacy-v2`인 문의만 회신 대상이 되므로 앱과 DB를 함께 전환해야 한다.
 
 메일 발송이 실패해도 함수는 200 을 돌려준다(웹훅 무한 재시도 방지). 실패 사유는
 대시보드 → Edge Functions → `feedback-notify` → **Logs** 에서 본다.

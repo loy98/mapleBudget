@@ -54,13 +54,7 @@ export default function ItemEditModal({ item, onCancel, onConfirm }) {
               <input value={row.icon} placeholder="🫐 / https://maplestory.io/..." onChange={(e) => set({ icon: e.target.value })} />
             </div>
           </div>
-          <div className="milrow">
-            <label className="chk">
-              <input type="checkbox" checked={row.mAllowed} onChange={(e) => set({ mAllowed: e.target.checked })} />
-              마일리지 사용 가능
-            </label>
-            <div className="hint">랜덤박스류(원더베리·로얄 스타일 등)는 마일리지를 쓸 수 없어요.</div>
-          </div>
+
         </div>
 
         <div className="modal-actions">

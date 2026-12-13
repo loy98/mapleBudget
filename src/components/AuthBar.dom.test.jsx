@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import { createRoot } from "react-dom/client";
-import { act } from "react";
+import { act, StrictMode } from "react";
+import { getToasts, __resetToasts, flushQueuedToast } from "../lib/toast.js";
+import ToastHost from "./ui/Toast.jsx";
 
 beforeAll(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,12 +14,16 @@ beforeAll(() => {
 
 const signOut = vi.fn();
 const deleteAccount = vi.fn();
+const signInWithGoogle = vi.fn();
+const signInWithEmail = vi.fn();
+const exportAll = vi.fn();
+vi.mock("../lib/storage.js", () => ({ exportAll: (...a) => exportAll(...a) }));
 vi.mock("../lib/cloud.js", () => ({
   cloudEnabled: true,
   signOut: (...a) => signOut(...a),
   deleteAccount: (...a) => deleteAccount(...a),
-  signInWithGoogle: vi.fn(),
-  signInWithEmail: vi.fn(),
+  signInWithGoogle: (...a) => signInWithGoogle(...a),
+  signInWithEmail: (...a) => signInWithEmail(...a),
 }));
 
 const { default: AuthBar } = await import("./AuthBar.jsx");
@@ -36,11 +42,21 @@ const click = async (text) => {
   await act(async () => { btn.click(); });
 };
 const hasText = (t) => container.textContent.includes(t);
+const typeInput = async (selector, value) => {
+  const input = container.querySelector(selector);
+  const setter = Object.getOwnPropertyDescriptor(input.constructor.prototype, "value").set;
+  setter.call(input, value);
+  await act(async () => { input.dispatchEvent(new Event("input", { bubbles: true })); });
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   signOut.mockResolvedValue({ error: null });
   deleteAccount.mockResolvedValue({ error: null });
+  signInWithEmail.mockResolvedValue({ error: null });
+  signInWithGoogle.mockResolvedValue({ error: null });
+  window.location.hash = "";
+  window.location.search = "";
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -48,10 +64,122 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
+  flushQueuedToast();
+  __resetToasts();
+});
+
+it("로그인 전에 개인정보처리방침과 이용약관 링크를 제공한다", async () => {
+  await render({ session: null });
+  await click("로그인");
+  for (const href of ["/privacy", "/terms"]) {
+    expect(container.querySelector(`a[href="${href}"][target="_blank"][rel="noopener noreferrer"]`)).toBeTruthy();
+  }
+});
+
+describe("AuthBar 로그인", () => {
+  const typeEmail = (value) => typeInput(".emailrow input", value);
+  const sent = () => hasText("메일로 보낸 로그인 링크");
+  beforeEach(async () => {
+    await render({ session: null });
+    await click("로그인");
+  });
+
+  it("메일 주소를 바꾸거나 재전송에 실패하면 이전 전송 안내가 사라진다", async () => {
+    await typeEmail(" a@example.com ");
+    await click("보내기");
+    expect(signInWithEmail).toHaveBeenCalledWith("a@example.com");
+    expect(sent()).toBe(true);
+    await typeEmail("b@example.com");
+    expect(sent()).toBe(false);
+    await click("보내기");
+    expect(sent()).toBe(true);
+    signInWithEmail.mockResolvedValueOnce({ error: new Error("detail") });
+    await click("보내기");
+    expect(sent()).toBe(false);
+    expect(getToasts()[0].message).toContain("메일을 보내지 못했어요");
+  });
+
+  it("발송 중 주소를 고치면 이전 전송 응답이 도착해도 성공 안내를 띄우지 않는다", async () => {
+    let finish;
+    signInWithEmail.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await typeEmail("a@example.com");
+    await click("보내기");
+    await typeEmail("b@example.com");
+    await click("보내기");
+    await click("Google로 계속");
+    expect(signInWithEmail).toHaveBeenCalledTimes(1);
+    expect(signInWithGoogle).not.toHaveBeenCalled();
+    await act(async () => finish({ error: null }));
+    expect(sent()).toBe(false);
+    await click("보내기");
+    expect(signInWithEmail).toHaveBeenLastCalledWith("b@example.com");
+    expect(sent()).toBe(true);
+  });
+
+  it("발송 중 예외를 알리고 재시도할 수 있다", async () => {
+    signInWithEmail.mockRejectedValueOnce(new Error("detail"));
+    await typeEmail("a@example.com");
+    await click("보내기");
+    expect(getToasts()[0].message).toContain("다시 시도");
+    expect(getToasts()[0].message).not.toContain("detail");
+    expect(sent()).toBe(false);
+    await click("보내기");
+    expect(sent()).toBe(true);
+  });
+
+  it("Google 로그인 시작 실패와 예외를 알리고 재시도할 수 있다", async () => {
+    signInWithGoogle.mockResolvedValueOnce({ error: new Error("detail") }).mockRejectedValueOnce(new Error("detail"));
+    await click("Google로 계속");
+    await click("Google로 계속");
+    await click("Google로 계속");
+    expect(signInWithGoogle).toHaveBeenCalledTimes(3);
+    expect(getToasts()).toHaveLength(2);
+    for (const t of getToasts()) {
+      expect(t.message).toContain("Google 로그인");
+      expect(t.message).not.toContain("detail");
+    }
+  });
+});
+
+describe("로그인 복귀", () => {
+  it.each([
+    ["#error=access_denied&error_description=detail", "?tab=log", "취소", "?tab=log"],
+    ["#error=access_denied&error_code=otp_expired&error_description=detail", "", "만료", ""],
+    ["#help", "?error=unknown&error_description=detail&tab=log", "다시 시도", "?tab=log#help"],
+  ])("오류를 한 번만 안내하고 다른 주소 정보는 유지한다 (%s)", async (hash, search, expected, rest) => {
+    window.location.hash = hash;
+    window.location.search = search;
+    const replace = vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
+    await act(async () => { root.render(<StrictMode><AuthBar session={null} /><ToastHost /></StrictMode>); });
+    expect(hasText("Google로 계속")).toBe(true);
+    expect(hasText(expected)).toBe(true);
+    expect(getToasts()).toHaveLength(1);
+    expect(getToasts()[0].message).toContain(expected);
+    expect(getToasts()[0].message).not.toContain("detail");
+    expect(replace).toHaveBeenCalledWith(window.history.state, "", window.location.pathname + rest);
+  });
+
+  it("오류가 없는 일반 주소에서는 아무 동작도 하지 않는다", async () => {
+    window.location.hash = "#help";
+    const replace = vi.spyOn(window.history, "replaceState");
+    await render({ session: null });
+    expect(replace).not.toHaveBeenCalled();
+    expect(hasText("Google로 계속")).toBe(false);
+    expect(getToasts()).toEqual([]);
+  });
 });
 
 // 로그아웃은 이 기기의 계정 데이터를 지운다 → 디바운스 대기 중인 편집은 지우기 전에 올려야 한다.
 describe("AuthBar 로그아웃 — 지우기 전에 플러시", () => {
+  it("동기화 준비 전에는 완료로 표시하지 않고, 저장 확인이 안 되면 결정을 기다린다", async () => {
+    await render({ session: SESSION_A, syncState: "idle", flushPendingUpload: async () => ({ ok: false }) });
+    expect(hasText("동기화됨")).toBe(false);
+    await click("로그아웃");
+    expect(hasText("아직 저장되지 않은 변경이 있어요")).toBe(true);
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
   it("signOut 보다 flushPendingUpload 를 먼저 부른다", async () => {
     const order = [];
     const flushPendingUpload = vi.fn(async () => { order.push("flush"); return { ok: true }; });
@@ -74,6 +202,30 @@ describe("AuthBar 로그아웃 — 지우기 전에 플러시", () => {
     await click("취소 (다시 시도)");
     expect(signOut).not.toHaveBeenCalled();
     expect(hasText("아직 저장되지 않은 변경이 있어요")).toBe(false);
+    flushPendingUpload.mockResolvedValueOnce({ ok: true });
+    await click("로그아웃");
+    expect(signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("로그아웃 응답 전까지 중복 요청을 막고 오류·예외 뒤에는 재시도할 수 있다", async () => {
+    let finish;
+    signOut.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("detail"));
+    const flushPendingUpload = vi.fn(async () => ({ ok: true }));
+    await render({ session: SESSION_A, flushPendingUpload });
+    const button = container.querySelector("button");
+    await act(async () => { button.click(); button.click(); });
+    expect(button.disabled).toBe(true);
+    await act(async () => { button.click(); });
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(flushPendingUpload).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ error: new Error("detail") }));
+    expect(button.disabled).toBe(false);
+    await click("로그아웃");
+    expect(getToasts()).toHaveLength(2);
+    expect(window.location.reload).not.toHaveBeenCalled();
+    await click("로그아웃");
+    expect(window.location.reload).toHaveBeenCalledTimes(1);
   });
 
   it("'그래도 로그아웃'을 고르면 로그아웃한다", async () => {
@@ -137,12 +289,7 @@ describe("AuthBar 로그아웃 — 지우기 전에 플러시", () => {
 
 // 계정 삭제(탈퇴)는 되돌릴 수 없다 → 확인 단어를 받기 전에는 절대 실행되지 않아야 한다.
 describe("AuthBar 계정 삭제", () => {
-  const typeConfirm = async (value) => {
-    const input = container.querySelector(".fb-input");
-    const setter = Object.getOwnPropertyDescriptor(input.constructor.prototype, "value").set;
-    setter.call(input, value);
-    await act(async () => { input.dispatchEvent(new Event("input", { bubbles: true })); });
-  };
+  const typeConfirm = (value) => typeInput(".fb-input", value);
   const deleteBtn = () =>
     [...container.querySelectorAll("button")].filter((b) => b.textContent.trim() === "계정 삭제").pop();
 
@@ -157,6 +304,9 @@ describe("AuthBar 계정 삭제", () => {
     await render({ session: SESSION_A, flushPendingUpload: vi.fn() });
     await click("계정 삭제");
     expect(hasText("계정을 삭제할까요?")).toBe(true);
+    expect(hasText("회신 이메일")).toBe(true);
+    expect(hasText("오류 기록")).toBe(true);
+    expect(hasText("익명화")).toBe(true);
     expect(deleteBtn().disabled).toBe(true);
 
     await typeConfirm("삭제하지마");          // 비슷한 말로는 안 열린다
@@ -167,6 +317,39 @@ describe("AuthBar 계정 삭제", () => {
     expect(deleteAccount).not.toHaveBeenCalled(); // 여기까지 아무것도 지우지 않았다
   });
 
+  it.each([SESSION_B, null])("다른 계정 또는 게스트로 바뀌면 삭제 확인을 폐기한다 (%j)", async (session) => {
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    await render({ session: { ...SESSION_A } });
+    expect(deleteBtn().disabled).toBe(false);
+    await render({ session });
+    expect(hasText("계정을 삭제할까요?")).toBe(false);
+    await render({ session: SESSION_A });
+    expect(hasText("계정을 삭제할까요?")).toBe(false);
+    await click("계정 삭제");
+    expect(container.querySelector(".fb-input").value).toBe("");
+    expect(deleteBtn().disabled).toBe(true);
+    expect(deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it("삭제 연속 클릭은 한 번만 보내고 이후 전환한 계정의 화면은 보존한다", async () => {
+    let finish;
+    deleteAccount.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    const confirm = deleteBtn();
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(deleteAccount).toHaveBeenCalledTimes(1);
+    expect(deleteAccount).toHaveBeenCalledWith(SESSION_A.user.id, expect.any(Function));
+    await render({ session: SESSION_B });
+    await act(async () => { finish({ error: null, cleanupPending: true }); });
+    expect(window.location.reload).not.toHaveBeenCalled();
+    expect(flushQueuedToast()).toBeNull();
+    expect(hasText(SESSION_B.user.email)).toBe(true);
+  });
+
   it("확인 후 누르면 삭제하고 새로고침한다", async () => {
     await render({ session: SESSION_A, flushPendingUpload: vi.fn() });
     await click("계정 삭제");
@@ -175,6 +358,57 @@ describe("AuthBar 계정 삭제", () => {
 
     expect(deleteAccount).toHaveBeenCalledTimes(1);
     expect(window.location.reload).toHaveBeenCalled();
+    expect(flushQueuedToast()).toBeNull();
+  });
+
+  it("백업은 앱이 전달한 내보내기 함수를 우선하고 없으면 기본 동작을 쓴다", async () => {
+    const onExport = vi.fn();
+    await render({ session: SESSION_A, onExport });
+    await click("계정 삭제");
+    await click("먼저 데이터 내보내기 (백업)");
+    expect(onExport).toHaveBeenCalledWith();
+    expect(exportAll).not.toHaveBeenCalled();
+    await render({ session: SESSION_A });
+    await click("먼저 데이터 내보내기 (백업)");
+    expect(exportAll).toHaveBeenCalledWith();
+  });
+
+  it("삭제 후 첨부 정리가 남으면 새로고침 뒤에도 안내를 받는다", async () => {
+    deleteAccount.mockResolvedValueOnce({ error: null, cleanupPending: true });
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    await act(async () => { deleteBtn().click(); });
+    expect(window.location.reload).toHaveBeenCalledTimes(1);
+    flushQueuedToast();
+    expect(getToasts()[0]).toMatchObject({ kind: "warn", sticky: true });
+    expect(getToasts()[0].message).toContain("계정이 삭제");
+    expect(getToasts()[0].message).toContain("첨부");
+  });
+
+  it("알림을 저장하지 못하면 먼저 안내한 뒤 새로고침한다", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("unavailable"); });
+    deleteAccount.mockResolvedValueOnce({ error: null, cleanupPending: true });
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    await act(async () => { deleteBtn().click(); });
+    await render({ session: null });
+    expect(hasText("첨부")).toBe(true);
+    expect(window.location.reload).not.toHaveBeenCalled();
+    await click("새로고침");
+    expect(window.location.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("삭제 요청이 예외로 끝나면 알리고 버튼을 다시 사용할 수 있다", async () => {
+    deleteAccount.mockRejectedValueOnce(new Error("detail"));
+    await render({ session: SESSION_A });
+    await click("계정 삭제");
+    await typeConfirm("삭제");
+    await act(async () => { deleteBtn().click(); });
+    expect(hasText("계정 삭제에 실패했어요")).toBe(true);
+    expect(deleteBtn().disabled).toBe(false);
+    expect(window.location.reload).not.toHaveBeenCalled();
   });
 
   it("삭제가 실패하면 알리고 새로고침하지 않는다 (세션을 함부로 끊지 않는다)", async () => {

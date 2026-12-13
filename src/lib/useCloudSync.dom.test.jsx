@@ -34,7 +34,7 @@ const {
   loadCalcState, loadMyItems, loadLedger,
   saveCalcState, saveMyItems, saveLedger,
   clearAccountData, setDataOwner, lockAccountWrites, __unlockAccountWrites,
-  markRestorePending, isRestorePending, getRestorePending, RESTORE_KEY,
+  markRestorePending, isRestorePending, getRestorePending, RESTORE_KEY, readPendingEdits,
 } = await import("./storage.js");
 
 // 프로덕션 app_config 와 같은 형태. force 가 시세 3종을 '모든 유저'에게 덮어쓴다 —
@@ -44,13 +44,13 @@ const CONFIG = {
   force: ["mesoRate", "giftRatio", "marketRatio"],
 };
 
-// A 계정이 이 브라우저에 남긴 것. charges/items 는 기본값과 확실히 다르게 둔다(기본: 넥슨 현대카드 1개).
+// A 계정이 이 브라우저에 남긴 것. charges/items 는 기본값과 확실히 다르게 둔다(기본: 할인 3종과 적립 카드).
 const A_UID = "user-a";
 const A_CALC = {
   mesoRate: 1800, giftRatio: 7200, marketRatio: 2650, mvpGrade: "4", tierSel: "4", months: "2",
   charge: [
     { name: "넥슨 현대카드", rate: 10, limit: 200000 },
-    { name: "도서문화상품권", rate: 6, limit: 400000 },   // ← A 만의 것. 기본값엔 없다.
+    { name: "A계정 전용 상품권", rate: 6, limit: 400000 },   // ← A 만의 것. 기본값엔 없다.
   ],
   items: [{ name: "플래티넘 카르마의 가위", cash: 5900, sell: "2.2", mAllowed: true, mil: true }],
 };
@@ -72,6 +72,9 @@ function Harness({ suspended = false }) {
   const hook = useCloudSync({ settings, charges, items, myItems, ledger, setCalcState, setMyItems, setLedger, suspended });
   api.flushPendingUpload = hook.flushPendingUpload;
   api.setLedger = setLedger;
+  api.setCalcState = setCalcState;
+  api.conflict = hook.conflictPrompt;
+  api.sync = hook.syncState;
 
   useEffect(() => { saveCalcState(settings, charges, items); }, [settings, charges, items]);
   useEffect(() => { saveMyItems(myItems); }, [myItems]);
@@ -111,6 +114,216 @@ afterEach(async () => {
   __unlockAccountWrites();
 });
 
+describe("조회 지연과 기기 간 충돌", () => {
+  const row = { calc: { mesoRate: 3000 }, my_items: [], ledger: A_LEDGER, updated_at: "2026-07-13T00:00:00Z" };
+  const connect = async () => {
+    await mount();
+    await act(async () => emitSession({ user: { id: A_UID } }));
+  };
+  const flush = async () => {
+    let result;
+    await act(async () => { result = await api.flushPendingUpload(); });
+    return result;
+  };
+  const editQuantity = (qty) => act(async () => {
+    api.setLedger((l) => ({ ...l, buys: l.buys.map((b) => ({ ...b, qty })) }));
+  });
+  beforeEach(() => { fetchAppConfig.mockResolvedValue(null); });
+
+  it("업로드 전에 새로고침하면 미전송분만 살리고 클라우드의 다른 필드는 유지한다", async () => {
+    fetchUserData.mockResolvedValue(row);
+    await connect();
+    await flush();
+    await editQuantity(25);
+    await act(async () => { api.setCalcState((s) => ({ ...s, settings: { ...s.settings, tierAmt: 123456 } })); });
+    expect(readPendingEdits(A_UID)?.changes.ledger.buys[0].qty).toBe(10);
+    await act(async () => root.unmount());
+    container.remove();
+    fetchUserData.mockResolvedValue({
+      ...row, calc: { mesoRate: 4444 },
+      ledger: { ...A_LEDGER, buys: [{ ...A_LEDGER.buys[0], price: 6000 }] },
+    });
+    await connect();
+    expect(api.conflict).toBeNull();
+    await flush();
+    const sent = writeUserData.mock.calls.at(-1)[1];
+    expect(sent.ledger.buys[0]).toMatchObject({ qty: 25, price: 6000 });
+    expect(sent.calc).toMatchObject({ mesoRate: 4444, tierAmt: 123456 });
+    expect(readPendingEdits(A_UID)).toBeNull();
+  });
+
+  it("첫 복원본을 올리는 동안 같은 범위를 다시 복원하면 새 표시를 지우지 않는다", async () => {
+    markRestorePending({ calc: true });
+    await connect();
+    let finish;
+    writeUserData.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let pending;
+    await act(async () => { pending = api.flushPendingUpload(); });
+    expect(writeUserData).toHaveBeenCalledOnce();
+    markRestorePending({ calc: true });
+    const marker = localStorage.getItem(RESTORE_KEY);
+    await act(async () => { finish({ updatedAt: "2026-12-13T12:00:00Z" }); await pending; });
+    expect(localStorage.getItem(RESTORE_KEY)).toBe(marker);
+    expect(await pending).toEqual({ ok: false });
+  });
+
+  it("조회 실패 후에는 로그아웃 확인을 거치고 온라인 복귀 시 미전송 편집을 살린다", async () => {
+    saveLedger(A_LEDGER);
+    localStorage.setItem("mvpCloudSyncedUid", A_UID);
+    fetchUserData.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(row);
+    await connect();
+    expect(api.sync).toBe("error");
+    await editQuantity(25);
+    expect(await flush()).toEqual({ ok: false });
+    expect(writeUserData).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(fetchUserData).toHaveBeenCalledTimes(2);
+    expect(await flush()).toEqual({ ok: true });
+    expect(writeUserData.mock.calls.at(-1)[1].ledger.buys[0].qty).toBe(25);
+    expect(api.sync).toBe("saved");
+  });
+
+  it("첫 조회를 기다릴 때도 로그아웃이 자동으로 진행되지 않는다", async () => {
+    let finish;
+    fetchUserData.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await connect();
+    await act(async () => { api.setLedger(A_LEDGER); });
+    expect(await flush()).toEqual({ ok: false });
+    expect(writeUserData).not.toHaveBeenCalled();
+    await act(async () => { finish(null); });
+    await flush();
+    expect(writeUserData.mock.calls.at(-1)[1].ledger.buys).toHaveLength(1);
+  });
+
+  it("조회 재시도 전 같은 거래를 양쪽에서 수정했다면 먼저 선택을 받는다", async () => {
+    saveLedger(A_LEDGER);
+    localStorage.setItem("mvpCloudSyncedUid", A_UID);
+    fetchUserData.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      ...row, ledger: { ...A_LEDGER, buys: [{ ...A_LEDGER.buys[0], qty: 50 }] },
+    });
+    await connect();
+    await editQuantity(25);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(api.conflict.fields.join()).toContain("수량");
+    expect(writeUserData).not.toHaveBeenCalled();
+    await act(async () => { api.conflict.onChoose(true); });
+    await flush();
+    expect(writeUserData.mock.calls.at(-1)[1].ledger.buys[0].qty).toBe(50);
+  });
+
+  it("첫 조회 중 다른 탭이 기록한 거래와 현재 탭 메모리에만 있는 거래를 함께 유지한다", async () => {
+    let finish;
+    fetchUserData.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await connect();
+    await act(async () => { api.setLedger(A_LEDGER); });
+    saveLedger({ ...A_LEDGER, buys: [{ ...A_LEDGER.buys[0], id: "other-tab" }] });
+    await act(async () => { finish(null); });
+    await flush();
+    expect(writeUserData.mock.calls.at(-1)[1].ledger.buys.map((x) => x.id).sort()).toEqual(["a-buy-1", "other-tab"]);
+  });
+
+  it("용량 부족으로 저장되지 않은 기존 행의 편집도 첫 로그인에 보존한다", async () => {
+    saveLedger(A_LEDGER);
+    await mount();
+    const original = Storage.prototype.setItem;
+    const stub = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (key, value) {
+      if (key === LKEY) throw new DOMException("저장 공간 부족", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+    try {
+      await editQuantity(25);
+      expect(loadLedger().buys[0].qty).toBe(10);
+      await act(async () => emitSession({ user: { id: A_UID } }));
+      await flush();
+      expect(writeUserData.mock.calls.at(-1)[1].ledger.buys[0].qty).toBe(25);
+    } finally {
+      stub.mockRestore();
+      saveLedger(A_LEDGER);
+    }
+  });
+
+  it("공용 설정이 늦게 와도 직접 입력한 필드를 덮지 않는다", async () => {
+    let finish;
+    fetchAppConfig.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await mount();
+    await act(async () => {
+      api.setCalcState((s) => ({ ...s, settings: { ...s.settings, mesoRate: 4567 } }));
+    });
+    await act(async () => { finish({ mesoRate: 3000, giftCashQuote: 7890 }); });
+    expect(loadCalcState().settings).toMatchObject({ mesoRate: 4567, giftCashQuote: 7890 });
+  });
+
+  it.each([false, true])("첫 로그인 선택과 무관하게 양쪽 아이템을 보존한다 (클라우드=%s)", async (cloud) => {
+    saveLedger(A_LEDGER);
+    saveMyItems([{ name: "로컬", cash: 30 }, { name: "공통", cash: 10 }]);
+    fetchUserData.mockResolvedValue({ ...row, my_items: [{ name: "서버", cash: 40 }, { name: "공통", cash: 20 }] });
+    await connect();
+    await act(async () => { api.conflict.onChoose(cloud); });
+    await flush();
+    const sent = writeUserData.mock.calls.at(-1)[1].my_items;
+    expect(sent.map((i) => i.name).sort()).toEqual(["로컬", "서버", "공통"].sort());
+    expect(sent.find((i) => i.name === "공통").cash).toBe(cloud ? 20 : 10);
+  });
+
+  it("수량 변경과 다른 기기의 추가 지출·시세 변경을 모두 화면과 서버에 반영한다", async () => {
+    fetchUserData.mockResolvedValue(row);
+    await connect();
+    await flush();
+    await editQuantity(25);
+    fetchUserData.mockResolvedValue({
+      ...row, updated_at: "2026-07-15T00:00:00Z", calc: { mesoRate: 4444 },
+      ledger: { ...A_LEDGER, spends: [{ id: "extra", amount: 1000, date: "2026-07-13" }] },
+    });
+    writeUserData.mockResolvedValueOnce({ conflict: true });
+    expect(await flush()).toEqual({ ok: true });
+    expect(api.conflict).toBeNull();
+    expect(loadCalcState().settings.mesoRate).toBe(4444);
+    expect(loadLedger().buys[0].qty).toBe(25);
+    expect(loadLedger().spends[0].id).toBe("extra");
+    const sent = writeUserData.mock.calls.at(-1)[1];
+    expect(sent.ledger).toEqual(loadLedger());
+    expect(sent.calc.mesoRate).toBe(4444);
+  });
+
+  it.each([false, true])("실제 동시 편집은 선택 전 저장을 멈춘다 (클라우드=%s)", async (cloud) => {
+    fetchUserData.mockResolvedValue(row);
+    await connect();
+    await flush();
+    await editQuantity(25);
+    fetchUserData.mockResolvedValue({
+      ...row, ledger: { ...A_LEDGER, buys: [{ ...A_LEDGER.buys[0], qty: 50 }] },
+    });
+    writeUserData.mockClear().mockResolvedValueOnce({ conflict: true });
+    let pending;
+    await act(async () => { pending = api.flushPendingUpload(); });
+    expect(api.conflict.fields.join()).toContain("수량");
+    expect(writeUserData).toHaveBeenCalledTimes(1);
+    await act(async () => { api.conflict.onChoose(cloud); await pending; });
+    expect(writeUserData.mock.calls.at(-1)[1].ledger.buys[0].qty).toBe(cloud ? 50 : 25);
+    expect(loadLedger().buys[0].qty).toBe(cloud ? 50 : 25);
+  });
+
+  it("충돌 선택창이 열린 뒤 반영된 편집도 선택 결과와 함께 올린다", async () => {
+    fetchUserData.mockResolvedValue(row);
+    await connect();
+    await flush();
+    await editQuantity(25);
+    fetchUserData.mockResolvedValue({
+      ...row, ledger: { ...A_LEDGER, buys: [{ ...A_LEDGER.buys[0], qty: 50 }] },
+    });
+    writeUserData.mockResolvedValueOnce({ conflict: true });
+    let pending;
+    await act(async () => { pending = api.flushPendingUpload(); });
+    expect(api.conflict.fields.join()).toContain("수량");
+    await act(async () => { api.setLedger((l) => ({ ...l, spends: [{ id: "late", date: "2026-12-13", amount: 1000 }] })); });
+    await act(async () => { api.conflict.onChoose(true); await pending; });
+    const sent = writeUserData.mock.calls.at(-1)[1];
+    expect(sent.ledger.buys[0].qty).toBe(50);
+    expect(sent.ledger.spends[0]?.id).toBe("late");
+    expect(loadLedger()).toEqual(sent.ledger);
+  });
+});
+
 describe("로그아웃 — 이전 계정 데이터가 다음 계정으로 유입되지 않는다", () => {
   // 공용 브라우저: A 로그아웃 → B 로그인. A 의 계산기 설정이 B 계정 행에 업로드되면 안 된다.
   //
@@ -137,7 +350,7 @@ describe("로그아웃 — 이전 계정 데이터가 다음 계정으로 유입
 
     const calc = JSON.parse(localStorage.getItem(KEY) || "{}");
     const names = (calc.charge || []).map((c) => c.name);
-    expect(names).not.toContain("도서문화상품권");           // A 만 갖고 있던 충전 방식
+    expect(names).not.toContain("A계정 전용 상품권");           // A 만 갖고 있던 충전 방식
     expect(calc.mvpGrade ?? "0").toBe("0");                  // A 의 다이아 등급이 남으면 안 된다
     expect(JSON.stringify(calc.items || [])).not.toContain("2.2"); // A 의 판매가 스냅샷
 
@@ -172,7 +385,7 @@ describe("로그아웃 — 이전 계정 데이터가 다음 계정으로 유입
     expect(writes.length).toBeGreaterThan(0);
     for (const [, snap] of writes) {
       const blob = JSON.stringify(snap);
-      expect(blob).not.toContain("도서문화상품권");
+      expect(blob).not.toContain("A계정 전용 상품권");
       expect(blob).not.toContain("A 전용 아이템");
       expect(blob).not.toContain("a-buy-1");
     }
@@ -196,7 +409,7 @@ describe("로그아웃 — 이전 계정 데이터가 다음 계정으로 유입
     await settle();
 
     const calc = JSON.parse(localStorage.getItem(KEY) || "{}");
-    expect((calc.charge || []).map((c) => c.name)).not.toContain("도서문화상품권");
+    expect((calc.charge || []).map((c) => c.name)).not.toContain("A계정 전용 상품권");
     expect(localStorage.getItem(LKEY) || "").not.toContain("a-buy-1");
     expect(localStorage.getItem(ITEMS_KEY) || "").not.toContain("A 전용 아이템");
     expect(localStorage.getItem(OWNER_KEY)).toBe(null);
@@ -253,7 +466,8 @@ describe("로그아웃 — 이전 계정 데이터가 다음 계정으로 유입
 
     const calc = JSON.parse(localStorage.getItem(KEY) || "{}");
     expect(calc.mesoRate).toBe(1800);   // force 는 게스트에게도 그대로 적용된다
-    expect(calc.giftRatio).toBe(7200);
+    expect(calc.giftCashQuote).toBe(7200);
+    expect(calc.marketRatio).toBeCloseTo(1e8 / 2650);
   });
 });
 
@@ -490,13 +704,35 @@ describe("백업 복원 — 새로고침 뒤 클라우드가 복원본을 덮지
     await mount();
     await act(async () => emitSession({ user: { id: A_UID } }));
     await settle();
-    await act(async () => { await new Promise((r) => setTimeout(r, 900)); });
-    await settle();
+    await act(async () => {
+      api.setCalcState(s => ({ ...s, settings: { ...s.settings, curAchieved: 123456 } }));
+    });
+    expect(readPendingEdits(A_UID)?.changes.calc).toBeDefined();
+    await act(async () => { expect(await api.flushPendingUpload()).toEqual({ ok: true }); });
 
     // 클라우드 설정이 그대로 살아 있다(빈 값으로 날아가지 않았다).
     expect(JSON.stringify(JSON.parse(localStorage.getItem(KEY)).charge)).toContain("클라우드카드");
     const uploads = writeUserData.mock.calls.filter(([uid]) => uid === A_UID);
+    expect(uploads.length).toBeGreaterThan(0);
+    expect(uploads.at(-1)[1].calc.curAchieved).toBe(123456);
     for (const [, snap] of uploads) expect(JSON.stringify(snap.calc)).toContain("클라우드카드");
+    expect(isRestorePending()).toBe(false);
+  });
+
+  it("다른 계정의 첫 조회를 기다리는 동안 생긴 새 복원 표시는 남겨 둔다", async () => {
+    setDataOwner("someone-else");
+    markRestorePending({ calc: true });
+    let finish;
+    fetchUserData.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await mount();
+    await act(async () => emitSession({ user: { id: A_UID } }));
+    markRestorePending({ calc: true });
+    const marker = localStorage.getItem(RESTORE_KEY);
+    await act(async () => { finish(CLOUD_ROW); });
+    expect(localStorage.getItem(RESTORE_KEY)).toBe(marker);
+    expect(localStorage.getItem(OWNER_KEY)).toBe("someone-else");
+    expect(await api.flushPendingUpload()).toEqual({ ok: false });
+    expect(writeUserData).not.toHaveBeenCalled();
   });
 
   it("로그아웃하면 복원 마커도 지워진다(다음 계정에 적용되지 않는다)", async () => {
@@ -588,7 +824,7 @@ describe("부분 백업 — 복원한 필드에만 권위를 준다", () => {
     expect(getRestorePending()).toEqual({ calc: false, my_items: false, ledger: true });
     const calc = JSON.parse(localStorage.getItem(KEY));
     expect(JSON.stringify(calc.charge)).toContain("클라우드카드");        // 클라우드 유지
-    expect(JSON.stringify(calc.charge)).not.toContain("도서문화상품권");  // 옛 로컬이 이기지 않았다
+    expect(JSON.stringify(calc.charge)).not.toContain("A계정 전용 상품권");  // 옛 로컬이 이기지 않았다
   });
 
   it("calc 만 든 백업이면 아이템에는 권위를 주지 않는다", async () => {

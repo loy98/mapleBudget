@@ -2,14 +2,14 @@
 //
 // Database Webhook(feedback 테이블의 INSERT/UPDATE)이 이 함수를 부른다.
 //  · INSERT → 운영자에게 "새 문의가 왔다" 메일
-//  · UPDATE → reply 가 새로 채워졌고 회신 이메일이 있으면, 문의자에게 "답변이 등록됐다" 메일
+//  · UPDATE → 답변이 추가되면 회신을 신청한 주소로 알림
 //
 // 메일 발송은 Resend(https://resend.com) REST API. 시크릿은 전부 환경변수로 받는다 —
 // 저장소에는 절대 키를 두지 않는다.
 //
 // 환경변수(대시보드 → Edge Functions → Secrets):
 //   RESEND_API_KEY      필수. Resend API 키.
-//   FEEDBACK_NOTIFY_TO  필수. 운영자 수신 주소(예: yesfine13@gmail.com).
+//   FEEDBACK_NOTIFY_TO  필수. 운영자 수신 주소.
 //   RESEND_FROM         선택. 기본 "MVP 계산기 <onboarding@resend.dev>".
 //                       ⚠ 샌드박스 발신(onboarding@resend.dev)은 **Resend 계정 소유자에게만** 보낼 수 있다.
 //                       문의자에게 답변 메일을 보내려면 Resend 에서 도메인(maplemvpcalculator.com)을
@@ -20,16 +20,10 @@
 //   SITE_URL            선택. 메일 본문에 넣을 서비스 주소. 기본 https://maplemvpcalculator.com
 
 interface FeedbackRow {
-  id: number;
-  created_at: string;
+  consent_version?: string | null;
   user_id: string | null;
   email: string | null;
-  category: string | null;
-  message: string;
-  user_agent: string | null;
-  status: string;
   reply: string | null;
-  attachments: unknown;
 }
 
 interface WebhookPayload {
@@ -38,13 +32,6 @@ interface WebhookPayload {
   record: FeedbackRow | null;
   old_record: FeedbackRow | null;
 }
-
-const CATEGORY_LABEL: Record<string, string> = {
-  suggestion: "건의 · 개선",
-  bug: "버그 신고",
-  question: "질문",
-  etc: "기타",
-};
 
 const env = (k: string) => Deno.env.get(k) ?? "";
 
@@ -57,14 +44,8 @@ async function sendMail(to: string, subject: string, text: string) {
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to, subject, text }),
   });
-  if (!res.ok) {
-    // 본문에 실패 사유가 들어 있다(도메인 미인증 등). 로그로만 남긴다 — 메일 실패가 웹훅을 무한 재시도시키지 않도록.
-    throw new Error(`resend ${res.status}: ${await res.text()}`);
-  }
+  if (!res.ok) throw new Error("메일 서버 요청 실패");
 }
-
-// 첨부 개수만 센다(경로는 비공개 버킷이라 링크를 메일에 넣어도 열리지 않는다 → 대시보드에서 본다).
-const countAttachments = (v: unknown) => (Array.isArray(v) ? v.length : 0);
 
 // 시크릿 비교는 이르게 빠져나오지 않는다(문자 단위 조기 반환은 타이밍 정보를 흘린다).
 function timingSafeEqual(a: string, b: string): boolean {
@@ -104,60 +85,32 @@ Deno.serve(async (req) => {
 
   const r = body.record;
   const site = env("SITE_URL") || "https://maplemvpcalculator.com";
-  const cat = CATEGORY_LABEL[r.category ?? ""] ?? (r.category || "기타");
-  const nAtt = countAttachments(r.attachments);
-
   try {
     if (body.type === "INSERT") {
       const to = env("FEEDBACK_NOTIFY_TO");
       if (!to) throw new Error("FEEDBACK_NOTIFY_TO 가 설정되지 않았습니다");
-      await sendMail(
-        to,
-        `[MVP 계산기] 새 문의 · ${cat} (#${r.id})`,
-        [
-          `종류: ${cat}`,
-          `문의번호: #${r.id}`,
-          `작성자: ${r.user_id ? `로그인 유저 (${r.user_id})` : "게스트"}`,
-          `회신 이메일: ${r.email || "(없음)"}`,
-          `첨부: ${nAtt}장`,
-          `브라우저: ${r.user_agent || "(없음)"}`,
-          "",
-          "─────────────────────────",
-          r.message,
-          "─────────────────────────",
-          "",
-          "답변하려면 Supabase 대시보드 → Table Editor → feedback 에서 그 행의 reply 를 채우세요.",
-          "(reply 를 채우면 상태가 자동으로 '답변 완료'가 되고, 회신 이메일이 있으면 문의자에게 메일이 갑니다.)",
-          site,
-        ].join("\n"),
-      );
+      await sendMail(to, "[MVP 계산기] 새 문의", "새 문의가 접수되었습니다.");
       return new Response("notified:admin", { status: 200 });
     }
 
     if (body.type === "UPDATE") {
       const prev = body.old_record;
-      const replyAdded = !!r.reply && r.reply !== (prev?.reply ?? null);
-      if (!replyAdded) return new Response("ignored:no-new-reply", { status: 200 });
+      if (!r.reply || r.reply === prev?.reply) return new Response("ignored:no-new-reply", { status: 200 });
       if (!r.email) return new Response("ignored:no-email", { status: 200 });
-      await sendMail(
-        r.email,
-        `[MVP 계산기] 문의하신 내용에 답변이 등록되었습니다 (#${r.id})`,
-        [
-          "보내주신 문의에 답변이 등록되었습니다. 앱에서도 '피드백 → 내 문의'에서 보실 수 있어요.",
-          "",
-          "─ 보내신 내용 ─",
-          prev?.message ?? r.message,
-          "",
-          "─ 답변 ─",
-          r.reply ?? "",
-          "",
-          site,
-        ].join("\n"),
-      );
+      // 현행 테이블은 회신을 신청한 경우에만 이메일을 저장한다.
+      // 동의 버전 열이 추가된 이후에는 이전 문의에 동의를 소급 적용하지 않는다.
+      if ("consent_version" in r && r.consent_version !== "privacy-v2") {
+        return new Response("ignored:no-consent", { status: 200 });
+      }
+      // 앱에서 문의를 볼 수 없는 게스트에게만 답변 본문을 보낸다.
+      const text = r.user_id === null
+        ? r.reply
+        : `답변이 등록되었습니다. 앱에서 피드백 → 내 문의를 열어 확인해 주세요.\n${site}`;
+      await sendMail(r.email, "[MVP 계산기] 문의에 답변이 등록되었습니다", text);
       return new Response("notified:user", { status: 200 });
     }
-  } catch (e) {
-    console.error("[feedback-notify] 메일 발송 실패", e);
+  } catch {
+    console.error("[feedback-notify] 메일 발송 실패");
     // 200 을 돌려준다: 메일 실패로 웹훅이 재시도를 반복해도 이미 저장된 문의가 달라지지 않는다.
     // 실패는 함수 로그(대시보드 → Edge Functions → Logs)에서 확인한다.
     return new Response("mail-failed", { status: 200 });

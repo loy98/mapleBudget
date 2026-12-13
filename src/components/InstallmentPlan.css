@@ -1,0 +1,35 @@
+.budget-summary.card{grid-column:2;border-left:4px solid var(--accent)}
+.split-controls{margin-bottom:14px}
+.split-controls>label{display:block;margin:12px 0 6px}
+.split-heading,.split-total{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:13px}
+.split-heading{margin:14px 0 8px}
+.split-list{display:grid;gap:5px;max-height:260px;overflow:auto;padding:2px}
+.split-row{display:grid;grid-template-columns:42% minmax(0,1fr);gap:6px}
+.split-row button{background:var(--panel2);color:var(--txt);font:inherit;font-size:13px;font-weight:700;border:1px solid transparent;border-radius:var(--r-sm);cursor:pointer}
+.split-row button span{font-size:12px;margin-left:3px}
+.split-row button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-weak);color:var(--accent-strong)}
+.split-row input{min-width:0;text-align:right;font-variant-numeric:tabular-nums}
+.split-inputs>.btn{width:100%;margin:6px 0}
+.split-total{padding:5px 0;flex-wrap:wrap}
+.split-total b{color:var(--accent-strong)}
+.split-inputs p.hint{margin:5px 0;line-height:1.6;word-break:keep-all}
+.split-figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:var(--panel2);border-radius:var(--r);padding:12px 14px;margin:14px 0 8px}
+.split-figures span{display:block;color:var(--sub);font-size:12px;margin-bottom:4px}
+.split-figures b{font-size:15px;font-variant-numeric:tabular-nums}
+.split-summary .split-total{font-size:15px}
+.split-summary p{margin:10px 0 0;font-size:13px;color:var(--sub);word-break:keep-all}
+.split-summary p b{color:var(--accent-strong)}
+.split-mobile-cost{display:none}
+.split-summary .hint{line-height:1.6;word-break:keep-all}
+@media(max-width:950px){
+  .split-mobile-cost{display:flex;justify-content:space-between;font-size:13px;padding:6px 0}
+  .budget .budget-summary.card{grid-column:1}
+  .budget:has(.split-inputs) .budget-controls{grid-row:1}
+}
+@media(max-width:600px){
+  .split-figures{grid-template-columns:1fr;gap:5px}
+  .split-figures div{display:flex;justify-content:space-between;align-items:center;gap:4px}
+  .split-figures span{margin:0}
+  .split-figures b{font-size:13px}
+  .split-summary .split-total{font-size:13px}
+}

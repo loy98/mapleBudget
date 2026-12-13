@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { composeItems, validCatalog, planItemMigration, applyItemStamps, differsFromBase } from "./items.js";
+import { composeItems, displayCatalog, validCatalog, planItemMigration, applyItemStamps, differsFromBase } from "./items.js";
 import { canonicalizeMyItems, deleteMyItem, addMyItems } from "./storage.js";
 import { mergeMyItems } from "./cloud.js";
-import { DEFAULT_ITEMS } from "./constants.js";
+import { CATALOG_JULY_2026, DEFAULT_ITEMS } from "./constants.js";
 
 const CAT = [
   { name: "원더베리", cash: 5400, mAllowed: false, icon: "🫐", cat: "pet" },
@@ -171,7 +171,7 @@ describe("동기화 불변식 — 새 필드가 병합을 통과한다", () => {
 //   my_items = 카탈로그 23종의 복사본 + 유저가 직접 넣은 2종 (모두 origin 없음)
 // 마이그레이션이 복사본만 걷어내고 커스텀 2종은 살려야 한다.
 describe("프로덕션 데이터 재생 — force 사고 이후 상태의 정리", () => {
-  const CATALOG = DEFAULT_ITEMS;
+  const CATALOG = CATALOG_JULY_2026;
   const CUSTOM = [
     { name: "금손은손 헤어쿠폰", cash: 5500, mAllowed: true, icon: "💇", cat: "beauty" },
     { name: "원더베리 11개", cash: 54000, mAllowed: false, icon: "🫐", cat: "pet" },
@@ -325,3 +325,49 @@ describe("Codex 2차 — 공백만 다른 옛 복사본도 정리된다", () => 
   });
 });
 const matchName = (n) => String(n ?? "").trim();
+
+describe("12월 캐시샵 목록", () => {
+  it("운영 21종의 가격과 제외 품목은 유지하고 신규 8종만 표시한다", () => {
+    const remote = CATALOG_JULY_2026
+      .filter(row => !["로얄 헤어 쿠폰", "로얄 성형외과 쿠폰"].includes(row.name))
+      .map(row => row.name === "원더베리" ? { ...row, cash: 5300 } : row);
+    const updated = displayCatalog(remote);
+    expect(updated).toHaveLength(29);
+    expect(updated.slice(0, 21)).toEqual(remote);
+    expect(updated.find(row => row.name === "원더베리 11개").cash).toBe(54000);
+    expect(updated.some(row => row.name === "로얄 헤어 쿠폰")).toBe(false);
+    expect(displayCatalog(updated)).toEqual(updated);
+    expect(displayCatalog(remote, "2026-12")).toEqual(remote);
+    const different = [...remote.slice(1), { ...remote[0], name: "운영자 상품" }];
+    expect(displayCatalog(different)).toEqual(different);
+  });
+
+  it("7월 기본 목록을 확장하고 서버에서 수정한 가격과 개별 목록을 유지한다", () => {
+    const remote = [...CATALOG_JULY_2026, { name: "원더베리 11개", cash: 51000 }];
+    const updated = displayCatalog(remote);
+    expect(updated).toHaveLength(31);
+    expect(updated.find(r => r.name === "원더베리 11개").cash).toBe(51000);
+    expect(updated.find(r => r.name === "잠재능력 전승 스크롤").cash).toBe(99000);
+    expect(updated.find(r => r.name === "골드 애플")).toBeUndefined();
+    expect(displayCatalog(updated)).toEqual(updated);
+    expect(displayCatalog(CAT)).toEqual(CAT);
+    expect(displayCatalog(remote, "2026-12")).toHaveLength(remote.length);
+    expect(displayCatalog(null)).toEqual(DEFAULT_ITEMS);
+  });
+
+  it("구형 7종 시드의 잘못된 가격을 보완한다", () => {
+    const seed = ["뷰티 쿠폰", "원더베리", "프리미엄 성형 쿠폰", "프리미엄 헤어 쿠폰",
+      "로얄 스타일 쿠폰 10개", "로얄 스타일 쿠폰 20개", "플래티넘 카르마의 가위"]
+      .map((name, i) => ({ name, cash: [4900, 3900, 5500, 5500, 22000, 44000, 5900][i] }));
+    expect(displayCatalog(seed)).toEqual(DEFAULT_ITEMS);
+  });
+
+  it("신규 품목과 같은 사용자 아이템과 숨김 설정을 보존한다", () => {
+    const bundle = DEFAULT_ITEMS.find(row => row.name === "원더베리 11개");
+    const mine = canonicalizeMyItems([{ ...bundle }]);
+    expect(planItemMigration(mine, DEFAULT_ITEMS).removeIds).toEqual([]);
+    const catalog = displayCatalog(CATALOG_JULY_2026);
+    expect(composeItems(catalog, mine).items.filter(row => row.name === bundle.name)).toMatchObject([{ source: "user" }]);
+    expect(composeItems(catalog, [{ ...mine[0], hidden: true }]).hidden).toHaveLength(1);
+  });
+});

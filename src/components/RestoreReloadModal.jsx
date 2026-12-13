@@ -9,7 +9,7 @@ import Modal from "./Modal.jsx";
 // onClose 를 주지 않는다 = Esc·배경 클릭으로 닫히지 않는다(ConflictModal 과 같은 이유).
 // 나갈 길은 새로고침 하나뿐이고, 그것이 정확히 우리가 원하는 것이다.
 //
-// 이 경로는 알림을 새로고침 너머로 넘길 저장소가 하나도 없을 때만 도달한다(정상적으로는 자동 새로고침).
+// 자동 새로고침이 지연되거나 알림을 전달할 수 없을 때도 수동으로 새로고침할 수 있다.
 // 모듈 스코프 컴포넌트(렌더 함수 내부 정의 금지 규칙 준수).
 export default function RestoreReloadModal({ warnings = [], otherTab = false, onReload }) {
   return (
