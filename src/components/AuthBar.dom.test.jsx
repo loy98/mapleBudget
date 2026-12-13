@@ -73,7 +73,7 @@ afterEach(async () => {
 it("로그인 전에 개인정보처리방침과 이용약관 링크를 제공한다", async () => {
   await render({ session: null });
   await click("로그인");
-  for (const href of ["/privacy", "/terms"]) {
+  for (const href of ["/privacy", "/privacy#transfer", "/terms"]) {
     expect(container.querySelector(`a[href="${href}"][target="_blank"][rel="noopener noreferrer"]`)).toBeTruthy();
   }
 });
@@ -99,10 +99,24 @@ it("시행 전 열어 둔 로그인 창도 시행 시각부터 두 인증 방식
 
 describe("AuthBar 로그인", () => {
   const typeEmail = (value) => typeInput(".emailrow input", value);
-  const sent = () => hasText("메일로 보낸 로그인 링크");
+  const sent = () => hasText("운영자 Gmail에서 보낸 링크를 눌러 주세요");
   beforeEach(async () => {
     await render({ session: null });
     await click("로그인");
+  });
+
+  it("Gmail 발송 사본 보관과 로그인 링크의 유효 시간을 구분해 안내한다", async () => {
+    const status = () => container.querySelector('[role="status"]').textContent;
+    const validity = "로그인 링크는 발급 후 최대 1시간 동안 유효해요.";
+    expect(hasText("운영자 Gmail")).toBe(true);
+    expect(hasText("발송 사본은 링크 만료와 별개로 보관")).toBe(true);
+    expect(status()).toBe(validity);
+    await typeEmail("example@example.invalid");
+    await click("보내기");
+    expect(status()).toContain("운영자 Gmail에서 보낸 링크");
+    expect(status()).toContain(validity);
+    await typeEmail("edited@example.invalid");
+    expect(status()).toBe(validity);
   });
 
   it("메일 주소를 바꾸거나 재전송에 실패하면 이전 전송 안내가 사라진다", async () => {
