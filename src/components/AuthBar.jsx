@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { cloudEnabled, signInWithGoogle, signInWithEmail, signOut } from "../lib/cloud.js";
 import { takeAuthReturnError } from "../lib/authReturn.js";
+import { accountPolicyActive, useAccountPolicy } from "../lib/useAccountPolicy.js";
 import { IconCloud } from "./ui/icons.jsx";
 import Modal from "./Modal.jsx";
 import AccountDeleteModal from "./AccountDeleteModal.jsx";
@@ -31,6 +32,8 @@ function UnsyncedLogoutModal({ onChoose }) {
 export default function AuthBar({ session, syncState, flushPendingUpload, onExport }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const requireAge = useAccountPolicy();
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [askUnsynced, setAskUnsynced] = useState(false);
@@ -67,6 +70,7 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
   };
   // 계정이 바뀌면(다른 탭 로그아웃·재로그인 등) 대기 중 선택을 취소로 해소한다.
   useEffect(() => {
+    setAgeConfirmed(false);
     setDeleteTarget(null);
     const p = pendingConfirmRef.current;
     if (p && p.userId !== userId) resolvePending(false);
@@ -155,6 +159,7 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
     setSent(false);
   };
   const sendLink = () => runAuth(async () => {
+    if (accountPolicyActive() && !ageConfirmed) return;
     setSent(false);
     const address = email.trim();
     if (!address) return;
@@ -164,6 +169,7 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
     if (revision === emailRevision.current) setSent(true);
   }, "메일을 보내지 못했어요. 이메일 주소를 확인하고 잠시 후 다시 시도해 주세요.");
   const google = () => runAuth(async () => {
+    if (accountPolicyActive() && !ageConfirmed) return;
     setSent(false);
     const { error } = await signInWithGoogle();
     if (error) throw error;
@@ -171,7 +177,7 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
 
   return (
     <div className="authbar">
-      <button className="btn sm" aria-expanded={open} onClick={() => setOpen((v) => !v)}>로그인</button>
+      <button className="btn sm" aria-expanded={open} onClick={() => { setAgeConfirmed(false); setOpen((v) => !v); }}>로그인</button>
       {open && (
         <div className="authpop">
           <div className="account-notice">
@@ -181,11 +187,16 @@ export default function AuthBar({ session, syncState, flushPendingUpload, onExpo
             <a href="/privacy" target="_blank" rel="noopener noreferrer">개인정보처리방침</a> ·{" "}
             <a href="/terms" target="_blank" rel="noopener noreferrer">이용약관</a>
           </div>
-          <button className="btn ghost sm" onClick={google} disabled={busy}>Google로 계속</button>
+          {requireAge && <label className="account-check">
+            <input type="checkbox" name="loginAge" required checked={ageConfirmed} disabled={busy}
+              onChange={e => setAgeConfirmed(e.target.checked)} />
+            [필수] 만 14세 이상입니다.
+          </label>}
+          <button className="btn ghost sm" onClick={google} disabled={busy || (requireAge && !ageConfirmed)}>Google로 계속</button>
           <div className="author">또는 이메일 링크</div>
           <div className="emailrow">
             <input aria-label="로그인 이메일" placeholder="you@example.com" value={email} onChange={changeEmail} />
-            <button className="btn sm" onClick={sendLink} disabled={busy || !email.trim()}>보내기</button>
+            <button className="btn sm" onClick={sendLink} disabled={busy || (requireAge && !ageConfirmed) || !email.trim()}>보내기</button>
           </div>
           {sent && <div className="hint" style={{ marginTop: 6 }}>메일로 보낸 로그인 링크를 눌러주세요.</div>}
         </div>

@@ -5,7 +5,7 @@ import { VitePWA } from "vite-plugin-pwa";
 function servePublicDocuments(server) {
   server.middlewares.use((req, _res, next) => {
     if (req.url) {
-      req.url = req.url.replace(/^\/(guide|privacy|terms)\/?(?=\?|$)/, "/$1.html");
+      req.url = req.url.replace(/^\/(guide|legal-notice|(?:privacy|terms)(?:-20261213|-20270113)?)\/?(?=\?|$)/, "/$1.html");
     }
     next();
   });
@@ -37,7 +37,7 @@ export default defineConfig({
     VitePWA({
       registerType: "autoUpdate",
       workbox: {
-        navigateFallbackDenylist: [/^\/(guide|privacy|terms)(?:\.html)?\/?(?:\?|$)/],
+        navigateFallbackDenylist: [/^\/(guide|legal-notice|(?:privacy|terms)(?:-20261213|-20270113)?)(?:\.html)?\/?(?:\?|$)/],
       },
       includeAssets: ["favicon.svg"],
       manifest: {

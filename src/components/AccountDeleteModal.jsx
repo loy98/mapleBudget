@@ -5,7 +5,8 @@
 // 그 파일만 있으면 게스트 모드로 그대로 이어 쓸 수 있다.
 //
 // 모듈 스코프 컴포넌트(렌더 함수 내부 정의 금지 규칙 준수).
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
+import { accountPolicyActive, useAccountPolicy } from "../lib/useAccountPolicy.js";
 import { deleteAccount } from "../lib/cloud.js";
 import { exportAll } from "../lib/storage.js";
 import { queueToast } from "../lib/toast.js";
@@ -19,15 +20,22 @@ export default function AccountDeleteModal({ userId, currentUserId, email, onClo
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [err, setErr] = useState("");
+  const deleteFeedback = useAccountPolicy();
+  useEffect(() => { setWord(""); }, [deleteFeedback]);
 
   const run = async () => {
     if (busyRef.current || word.trim() !== CONFIRM_WORD || currentUserId() !== userId) return;
+    if (accountPolicyActive() !== deleteFeedback) {
+      setWord("");
+      setErr("삭제 범위가 바뀌었어요. 새 안내를 확인한 뒤 다시 입력해 주세요.");
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     setErr("");
     let cleanupPending;
     try {
-      const result = await deleteAccount(userId, currentUserId);
+      const result = await deleteAccount(userId, currentUserId, deleteFeedback);
       if (result.error) throw result.error;
       // 성공 후에는 로그아웃으로 세션이 비어 있을 수 있다. 새 계정 화면은 새로고침하지 않는다.
       const activeId = currentUserId();
@@ -41,14 +49,16 @@ export default function AccountDeleteModal({ userId, currentUserId, email, onClo
       busyRef.current = false;
       setBusy(false);
       setErr(
-        error?.message === "cloud-disabled"
+        error?.message === "account_policy_changed"
+          ? "삭제하지 않았어요. 기기 시각을 확인하고 새로고침한 뒤 삭제 범위를 다시 확인해 주세요."
+          : error?.message === "cloud-disabled"
           ? "지금은 계정 삭제를 사용할 수 없어요. 잠시 후 다시 시도해 주세요."
           : "계정 삭제에 실패했어요. 잠시 후 다시 시도하거나, 계속 실패하면 피드백으로 알려주세요."
       );
       return;
     }
     if (cleanupPending) {
-      const message = "계정이 삭제됐어요. 일부 첨부 파일의 삭제를 확인하지 못했어요. 개인정보처리방침의 문의처로 알려 주세요.";
+      const message = "계정이 삭제됐어요. 아직 남은 문의 첨부 파일은 삭제를 다시 시도해요.";
       if (!queueToast("warn", message, { sticky: true })) {
         onReloadNotice(message);
         return;
@@ -69,7 +79,9 @@ export default function AccountDeleteModal({ userId, currentUserId, email, onClo
           <b>계정 삭제는 되돌릴 수 없어요.</b>
         </p>
         <ul className="del-list">
-          <li>문의의 작성자 정보와 회신 이메일, 첨부 이미지를 삭제해요. 문의 내용은 익명화해 접수일로부터 최대 1년간 보관해요.</li>
+          {deleteFeedback
+            ? <li>이 계정의 <b>문의와 답변, 회신 이메일, 첨부 이미지</b>도 삭제해요. 문의와 답변은 계산기 백업에 포함되지 않으니 미리 따로 보관하세요.</li>
+            : <li>작성자 정보와 회신 이메일, 첨부 이미지는 삭제해요. 문의와 답변은 계정 연결을 끊고 접수일부터 최대 1년간 보관해요.</li>}
           <li>이 브라우저의 계정 데이터와 오류 기록도 지워요.</li>
           <li>다른 기기의 사본이나 직접 내보낸 백업 파일은 남을 수 있어요.</li>
           <li>계정 없이(게스트로) 계산기를 계속 쓰실 수 있어요.</li>

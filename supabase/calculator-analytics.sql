@@ -19,6 +19,14 @@ create index if not exists visits_started_at on calculator_stats.visits (started
 alter table calculator_stats.visits enable row level security;
 revoke all on calculator_stats.visits from public, anon, authenticated;
 
+create index if not exists visits_visitor_id_idx on calculator_stats.visits(visitor_id);
+-- 전송 중이던 이벤트가 철회 후 되살아나는 것을 막는 단기 차단 표식.
+create table if not exists calculator_stats.withdrawn (
+  fingerprint bytea primary key, expires_at timestamptz not null
+);
+alter table calculator_stats.withdrawn enable row level security;
+revoke all on calculator_stats.withdrawn from public, anon, authenticated;
+
 -- 헤더 및 계정 식별자를 저장하지 않고 전체 수집량에 분당 상한을 둔다.
 create table if not exists calculator_stats.write_budget (
   singleton boolean primary key default true check (singleton),
@@ -42,7 +50,7 @@ begin
   if now() < timestamptz '2026-12-21 00:00:00+09' then
     return;
   end if;
-  if p_event is null or p_event not in ('visit', 'use', 'engaged', 'exit') then
+  if p_event is null or p_event not in ('visit', 'use', 'engaged', 'exit', 'withdraw') then
     raise exception 'invalid calculator event' using errcode = '22023';
   end if;
 
@@ -56,6 +64,18 @@ begin
     raise exception 'calculator_rate_limited' using errcode = 'P0001';
   end if;
 
+  -- write_budget 행 갱신 후 처리하므로 동일 방문의 기록과 철회가 직렬화된다.
+  if p_event = 'withdraw' then
+    delete from calculator_stats.visits where visitor_id = p_visitor_id;
+    insert into calculator_stats.withdrawn(fingerprint, expires_at)
+      values (sha256(uuid_send(p_visitor_id)), now() + interval '1 hour')
+      on conflict (fingerprint) do update set expires_at = excluded.expires_at;
+    return;
+  end if;
+  if exists (select from calculator_stats.withdrawn
+              where fingerprint = sha256(uuid_send(p_visitor_id)) and expires_at > now()) then
+    return;
+  end if;
   -- 첫 요청으로 방문을 생성하므로 네트워크 순서가 뒤바뀌어도 사용/이탈을 잃지 않는다.
   insert into calculator_stats.visits as v
     (visit_id, visitor_id, source, landing, signed_in, used, engaged, exited_early)

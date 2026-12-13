@@ -86,13 +86,13 @@ it.each([
   { attachments: ["u-1/a.png"], attachmentConsent: true },
   { email: "test@example.invalid", emailConsent: true, transferConsent: true,
     attachments: ["u-1/a.png"], attachmentConsent: true },
-])("동의한 선택 항목만 현재 운영 문의 테이블 형식으로 보낸다", async (fields) => {
+])("선택 항목에 모두 동의한 경우에만 버전을 보내고 접수 시각은 서버에 맡긴다", async (fields) => {
   insert.mockResolvedValueOnce({ error: null });
   await submitFeedback({ message: "문의", expectedUserId: "u-1", ...fields });
   expect(insert).toHaveBeenCalledWith({
     user_id: "u-1",
     message: "문의", category: null, email: fields.email ?? null,
-    attachments: fields.attachments ?? [],
+    attachments: fields.attachments ?? [], consent_version: "privacy-v2",
   });
 });
 
@@ -100,6 +100,15 @@ it("제출하는 선택 항목이 없으면 동의를 기록하지 않는다", a
   insert.mockResolvedValueOnce({ error: null });
   await submitFeedback({ message: "문의", email: "  ", emailConsent: true, transferConsent: true });
   expect(insert.mock.calls[0][0]).not.toHaveProperty("consent_version");
+});
+
+it("서버가 동의 버전을 거부하면 성공으로 처리하거나 선택 정보를 빼고 다시 보내지 않는다", async () => {
+  insert.mockResolvedValueOnce({ error: { code: "P0001", message: "feedback_consent_required" } });
+  const result = await submitFeedback({
+    message: "문의", email: "test@example.invalid", emailConsent: true, transferConsent: true,
+  });
+  expect(result.error.message).toBe("consent-required");
+  expect(insert).toHaveBeenCalledTimes(1);
 });
 
 it("일반 로그아웃은 현재 기기만 대상으로 하며 실패하면 저장본을 유지한다", async () => {
@@ -112,6 +121,24 @@ it("일반 로그아웃은 현재 기기만 대상으로 하며 실패하면 저
 });
 
 describe("deleteAccount — 순서와 실패 처리", () => {
+  it.each([false, true])("화면에서 확인한 계정과 문의 삭제 여부(%s)를 서버에 전달한다", async (deleteFeedback) => {
+    await deleteAccount("u-1", () => "u-1", deleteFeedback);
+    expect(rpc).toHaveBeenCalledWith("delete_account_confirmed", {
+      p_expected_user_id: "u-1", p_delete_feedback: deleteFeedback,
+    });
+  });
+
+  it.each([["account_policy_changed", "account_policy_changed"], ["account_changed", "account-changed"]])(
+    "서버가 변경 사실을 알리면 삭제를 재시도하지 않고 자료를 보존한다 (%s)", async (message, expected) => {
+      rpc.mockResolvedValueOnce({ error: { code: "P0001", message } });
+      const result = await deleteAccount("u-1");
+      expect(result.error.message).toBe(expected);
+      expect(rpc).toHaveBeenCalledTimes(1);
+      expect(remove).not.toHaveBeenCalled();
+      expect(clearAccountData).not.toHaveBeenCalled();
+    }
+  );
+
   it("계정이 일치하지 않거나 대상을 지정하지 않으면 삭제하지 않는다", async () => {
     expect((await deleteAccount()).error).toBeTruthy();
     expect((await deleteAccount("u-2")).error).toBeTruthy();

@@ -65,6 +65,7 @@ const pickFiles = async (files) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-12T23:59:00+09:00"));
   submitFeedback.mockResolvedValue({ error: null });
   uploadFeedbackAttachments.mockResolvedValue({ paths: [], error: null });
   fetchMyFeedback.mockResolvedValue({ rows: [], error: null });
@@ -76,6 +77,19 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
+});
+
+it.each([null, SESSION])("개정 후에는 연령 확인 전까지 문의를 전송하지 않는다 (%j)", async (session) => {
+  Date.now.mockReturnValue(Date.parse("2027-01-13T00:00:00+09:00"));
+  await render({ session });
+  await type(container.querySelector("textarea"), "문의");
+  await click("보내기");
+  expect(submitFeedback).not.toHaveBeenCalled();
+  await toggle("feedbackAge");
+  await click("보내기");
+  expect(submitFeedback).toHaveBeenCalledOnce();
+  expect(submitFeedback.mock.calls[0][0]).not.toHaveProperty("age");
 });
 
 describe("게스트", () => {
@@ -162,7 +176,7 @@ describe("첨부 (로그인)", () => {
     expect(has("Plus Five Five, Inc.")).toBe(true);
     expect(has("문의 번호")).toBe(false);
     expect(has("답변 내용을")).toBe(false);
-    expect(has("첨부 이미지를 삭제하고 문의 내용만 익명으로 보관")).toBe(true);
+    expect(has("첨부 이미지를 삭제하고 문의와 답변은 계정 연결을 끊어 보관")).toBe(true);
     expect(btn("보내기").disabled).toBe(true);
     await toggle("transferConsent");
     expect(btn("보내기").disabled).toBe(false);

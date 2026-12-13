@@ -1,0 +1,23 @@
+:root{color-scheme:light dark;--paper:#f4efe4;--ink:#27241e;--muted:#645b4d;--accent:#8a4100;--line:#d8cebb;--panel:#fffaf1}
+@media(prefers-color-scheme:dark){:root{--paper:#0e1014;--ink:#f6f6f2;--muted:#b7c2d3;--accent:#54ddc8;--line:#384254;--panel:#191f26}}
+*{box-sizing:border-box}
+body{max-width:820px;margin:auto;padding:0 20px 64px;background:var(--paper);color:var(--ink);font:16px/1.75 "Noto Sans KR",system-ui,"Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+header,footer,nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;font-size:14px}
+header,footer{justify-content:space-between;padding:16px 0;border-bottom:1px solid var(--line)}
+footer{border-top:1px solid var(--line);border-bottom:0;margin-top:36px}
+a{color:var(--accent);text-underline-offset:4px}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+h1,h2,h3{line-height:1.4;letter-spacing:-.03em}
+h1{font-size:clamp(26px,5vw,34px);margin:28px 0 4px}
+h2{font-size:19px;border-top:1px solid var(--line);margin:30px 0 10px;padding-top:20px;scroll-margin-top:12px}
+h3{font-size:16px;margin:16px 0 2px}
+p,ul{margin:6px 0 12px}
+ul{padding-left:1.35em}
+.meta,footer{color:var(--muted);font-size:14px}
+.notice{border-left:4px solid var(--accent);padding:14px 18px;background:var(--panel);border-radius:8px;margin:16px 0}
+.notice p:last-child{margin:0}
+nav{padding:6px 0}
+dl{margin:0}
+dt{font-weight:700;margin-top:14px}
+dd{margin:2px 0 10px}
+@media(max-width:500px){body{font-size:15px;padding-inline:16px}header,nav{gap:6px 12px}}

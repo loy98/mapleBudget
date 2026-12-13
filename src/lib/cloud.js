@@ -76,11 +76,12 @@ export async function submitFeedback({
     email: String(email ?? "").trim().slice(0, 200) || null,
     attachments: Array.isArray(attachments) ? attachments.slice(0, ATTACH_MAX_FILES) : [],
   };
-  // 이메일과 이미지는 해당 항목을 직접 선택한 경우에만 보낸다.
+  // 동의를 받은 항목이 실제로 제출될 때만 버전을 기록한다. 접수 시각은 서버가 정한다.
   if ((row.email && (emailConsent !== true || transferConsent !== true)) ||
       (row.attachments.length && attachmentConsent !== true)) {
     return { error: new Error("consent-required") };
   }
+  if (row.email || row.attachments.length) row.consent_version = "privacy-v2";
   const { error } = await supabase.from("feedback").insert(row);
   if (error?.code === "42501") return { error: new Error("account-changed") };
   // DB 트리거(feedback_rate_limit)가 던지는 토큰을 안정적인 사유 코드로 바꿔 UI에 넘긴다.
@@ -194,11 +195,11 @@ async function listOwnAttachmentPaths(userId) {
 }
 
 // ===== 계정 삭제(탈퇴) =====
-// delete_account()는 동기화 데이터와 계정을 삭제하고 문의 작성자와 연락처를 비운다.
+// 개정 시행 후에는 계정에 연결된 문의도 삭제한다. 화면에서 확인한 계정과 처리 방식을 함께 전송한다.
 // 먼저 파일 목록을 확보하고 RPC 성공 후 Storage API로 파일을 지운다.
 // RPC 실패 시 기존 문의와 첨부가 모두 남아야 한다. 실물 파일 정리에 실패하면 운영자가
 // docs/setup-feedback-account.md의 절차로 확인할 수 있도록 cleanupPending을 반환한다.
-export async function deleteAccount(expectedUserId, currentUserId = () => expectedUserId) {
+export async function deleteAccount(expectedUserId, currentUserId = () => expectedUserId, deleteFeedback = false) {
   if (!supabase) return { error: new Error("cloud-disabled") };
 
   const accountChanged = () => ({ error: new Error("account-changed") });
@@ -223,7 +224,11 @@ export async function deleteAccount(expectedUserId, currentUserId = () => expect
   if (confirmed.error || confirmed.data?.session?.user?.id !== expectedUserId || currentUserId() !== expectedUserId) {
     return accountChanged();
   }
-  const { error } = await supabase.rpc("delete_account");
+  const { error } = await supabase.rpc("delete_account_confirmed", {
+    p_expected_user_id: expectedUserId,
+    p_delete_feedback: deleteFeedback,
+  });
+  if (error?.message === "account_changed") return accountChanged();
   if (error) return { error }; // 아직 아무것도 지우지 않았다 → 다시 시도하면 된다
 
   // 계정은 사라졌다. 여기부터의 실패는 탈퇴를 되돌리지 않는다(고아 파일만 남는다).
