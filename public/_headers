@@ -5,6 +5,10 @@
   X-Frame-Options: DENY
   Permissions-Policy: geolocation=(), microphone=(), camera=()
 
+/www-backup
+  X-Robots-Tag: noindex
+  Cache-Control: no-store, no-transform
+
 # Keep the HTML delivered by Pages intact. Revalidate on every visit.
 /
   Cache-Control: public, max-age=0, must-revalidate, no-transform

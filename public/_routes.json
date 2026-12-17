@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["/", "/guide", "/privacy", "/terms", "/privacy-20261213", "/terms-20261213", "/privacy-20270113", "/terms-20270113", "/legal-notice"],
+  "exclude": []
+}

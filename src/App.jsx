@@ -348,6 +348,12 @@ export default function App() {
       {tab === "fore" && <ForecastTab key={accountKey} initialTier={settings.tierSel} onAddEntry={() => setTab("entry")} ledger={ledger} calc={splitPlan?.forecast ?? calc} tiers={rules.tiers} ruleHistory={ruleHistory} />}
 
       <footer className="site">
+        {window.location.hostname === "maplemvpcalculator.com" && (
+          <p className="hint"><a href="https://www.maplemvpcalculator.com/www-backup" rel="nofollow">이전 www 주소에서 저장한 기록 열기</a></p>
+        )}
+        {window.location.pathname === "/www-backup" && (
+          <p>이곳에서 데이터를 내보낸 뒤 <a href="https://maplemvpcalculator.com/">대표 주소</a>에서 가져오세요. 복원 전에 현재 기록도 따로 백업하세요.</p>
+        )}
         <div className="backupbar" style={{ justifyContent: "center" }}>
           <button className="btn ghost sm" onClick={exportCurrent}>데이터 내보내기 (백업)</button>
           <button className="btn ghost sm" onClick={() => fileRef.current.click()}>데이터 가져오기 (복원)</button>
@@ -368,7 +374,7 @@ export default function App() {
         )}
         {/* 정적 페이지(public/)라 SPA 라우팅이 아닌 전체 이동. 크롤러가 직접 읽을 수 있어야 함. */}
         <p className="legal-links">
-          <a href="/guide">엠작 가이드</a>
+          <a href="/guide">메이플 MVP작 하는 법과 비용 가이드</a>
           <span aria-hidden="true"> · </span>
           <a href="/privacy"><strong>개인정보처리방침</strong></a>
           <span aria-hidden="true"> · </span>

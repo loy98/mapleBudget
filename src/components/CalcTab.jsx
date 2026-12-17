@@ -188,6 +188,7 @@ export default function CalcTab({ settings, setSettings, charges: savedCharges, 
       <div className="card budget-result">
         <h2>{row ? cycle + " 비용 비교" : "비용 비교"}</h2>
         {c.creditMeso > 0 && <p className="hint">직접 구매 비용은 신규 크레딧 판매액 {won(c.creditMeso * c.s)}을 뺀 금액이에요. 선물은 제외돼요.</p>}
+        <p className="hint"><a href="/guide#efficiency" target="_blank" rel="noopener">회수율과 실비용 계산 예시 보기</a></p>
         <div className="price-head"><span>방법</span><span>거래 시세</span><span>1만 캐시당 비용</span><span>{row ? "이번 회차 비용" : "목표까지 총비용"}</span></div>
         <PriceRow name="선물식" icon={<IconBanknote />} per={c.gift} calc={c} split={!!splitPlan}>
           <label>1만 캐시 선물 · 구매 적립 0</label>
