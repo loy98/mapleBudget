@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>엠작 가이드 · 메이플 MVP작 효율 계산기</title>
-  <meta name="description" content="MVP 목표 등급까지 필요한 실적과 예상 비용을 확인하세요. 블랙 250만 캐시 예시로 분할 충전, 월 할인 한도, 13주 실적과 이월, 메이플크레딧을 설명합니다." />
+  <title>메이플 MVP작 하는 법 · 엠작 효율과 실비용 계산 가이드</title>
+  <meta name="description" content="메이플 MVP작(엠작)으로 블랙 250만 캐시를 채우는 예시를 따라 해 보세요. 최근 13주 실적을 확인하고 선물식, 메소마켓, 아이템 판매의 회수율과 실비용을 비교해요." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="canonical" href="https://maplemvpcalculator.com/guide" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="메이플 MVP작 효율 계산기" />
-  <meta property="og:title" content="엠작 가이드 · 메이플 MVP작 효율 계산기" />
-  <meta property="og:description" content="MVP 목표 등급까지 필요한 실적과 예상 비용을 확인하세요. 블랙 250만 캐시 예시로 분할 충전, 월 할인 한도, 13주 실적과 이월, 메이플크레딧을 설명합니다." />
+  <meta property="og:title" content="메이플 MVP작 하는 법 · 엠작 효율과 실비용 계산 가이드" />
+  <meta property="og:description" content="메이플 MVP작(엠작)으로 블랙 250만 캐시를 채우는 예시를 따라 해 보세요. 최근 13주 실적을 확인하고 선물식, 메소마켓, 아이템 판매의 회수율과 실비용을 비교해요." />
   <meta property="og:locale" content="ko_KR" />
   <meta property="og:url" content="https://maplemvpcalculator.com/guide" />
   <meta property="og:image" content="https://maplemvpcalculator.com/icon-512.png" />
@@ -24,8 +24,8 @@
     <a class="action" href="/">계산기 열기</a>
   </header>
   <main>
-    <h1>엠작 가이드</h1>
-    <p class="intro">엠작은 원하는 MVP 등급에 필요한 구매 실적을 채우는 일이에요. <b>실적은 캐시</b>로, <b>비용은 원</b>으로 봐요.</p>
+    <h1>메이플 MVP작 하는 법</h1>
+    <p class="intro">MVP작(엠작)은 원하는 MVP 등급에 필요한 구매 실적을 채우는 일이에요. <b>실적은 캐시</b>로, <b>비용은 원</b>으로 봐요.</p>
 
     <div class="start">
       <section class="steps">
@@ -59,10 +59,11 @@
 
     <section class="questions">
       <h2>계산 결과 읽기</h2>
-      <details>
-        <summary>충전액과 예상 실비용은 어떻게 다른가요?</summary>
+      <details id="efficiency" open>
+        <summary>엠작 효율은 어떻게 비교하나요?</summary>
         <p><b>충전액</b>은 충전할 캐시의 양이에요. 여기에 할인을 적용하면 결제액이 되고, 결제액에서 예상 회수액을 빼면 <b>실비용</b>이 돼요.</p>
-        <p>위 예시에서 매달 80만 원을 결제하고 57만 6천 원을 회수한다고 가정하면, 실비용은 한 달에 <b>22만 4천 원</b>, 세 달에 <b>67만 2천 원</b>이에요. 직접 쓸 아이템 비용은 별도예요.</p>
+        <p>위 예시처럼 매달 80만 캐시를 쓰고 80만 원을 결제한다고 가정해 볼게요. 예상 회수액이 57만 6천 원이면 결제액의 <b>72%</b>를 회수해요. 실비용은 한 달에 <b>22만 4천 원</b>, 세 달에 <b>67만 2천 원</b>이에요. 직접 쓸 아이템 비용은 별도예요.</p>
+        <p>다른 방법으로 매달 60만 원을 회수하면 회수율은 <b>75%</b>이고 한 달 실비용은 20만 원이에요. 같은 실적을 채우는 데 한 달에 2만 4천 원, 세 달에 <b>7만 2천 원</b>을 아껴요. 충전 할인까지 다르다면 같은 실적을 기준으로 최종 실비용을 비교하세요.</p>
         <p><b>계산 과정</b>에서 계산식을, <b>충전 계획과 크레딧</b>에서 수단별 충전액과 예상 적립액을 확인하세요.</p>
       </details>
       <details>
@@ -138,12 +139,14 @@
       </details>
       <details>
         <summary>로그인 없이도 기록을 보관할 수 있나요?</summary>
+        <p>예전에 www 주소에서 쓰던 기록이 보이지 않으면 같은 기기와 브라우저에서 <a href="https://www.maplemvpcalculator.com/www-backup" rel="nofollow">기존 www 계산기</a>를 열어 데이터를 내보내세요. 현재 기록도 따로 백업한 뒤 대표 주소에서 가져오세요.</p>
         <p>로그인 없이 사용하면 기록은 현재 브라우저에 저장돼요. 브라우저 데이터를 지우기 전에 <b>데이터 내보내기</b>로 백업하세요. 다른 기기에서 <b>데이터 가져오기</b>로 복원하거나 로그인해 계정에 동기화할 수 있어요.</p>
         <p>로그아웃하면 이 기기에 저장된 계정 데이터를 지워요. 다른 기기의 로그인은 유지돼요. 미저장 안내가 나오면 로그아웃을 취소하고 동기화가 끝날 때까지 기다리거나 현재 데이터를 백업하세요.</p>
       </details>
     </section>
   </main>
   <footer>
+    <p>마지막 업데이트 <time datetime="2026-12-17">2026년 12월 17일</time></p>
     <nav aria-label="관련 페이지"><a href="/">계산기</a><a href="/privacy">개인정보처리방침</a><a href="/terms">이용약관</a></nav>
     <p>넥슨코리아 및 메이플스토리와 무관한 비공식 팬 사이트입니다. 메이플스토리 관련 명칭과 이미지의 권리는 ㈜넥슨코리아에 있습니다.</p>
   </footer>
